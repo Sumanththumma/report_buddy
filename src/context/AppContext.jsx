@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { productsApi, zReportsApi, backupApi } from '../services/api';
+import { cleanProductName } from '../utils/productMatcher';
 
 const AppContext = createContext();
 
@@ -247,8 +248,10 @@ export const AppProvider = ({ children }) => {
 
   // Product Actions with DB Persistence
   const addProduct = async (newProd) => {
+    const cleanedName = cleanProductName(newProd.name) || newProd.name;
     const localProduct = {
       ...newProd,
+      name: cleanedName,
       id: `prod-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       price: parseFloat(newProd.price) || 0,
       costPrice: parseFloat(newProd.costPrice) || 0,
@@ -337,6 +340,149 @@ export const AppProvider = ({ children }) => {
     showToast('Product removed');
   };
 
+  const mergeProducts = async (sourceProductId, targetProductId, options = {}) => {
+    const source = products.find(p => p.id === sourceProductId);
+    const target = products.find(p => p.id === targetProductId);
+
+    if (!source || !target) {
+      showToast('Products not found for merge', 'error');
+      return { success: false };
+    }
+
+    const combinedStock = (options.combineStock !== false)
+      ? ((parseInt(target.stock, 10) || 0) + (parseInt(source.stock, 10) || 0))
+      : (parseInt(target.stock, 10) || 0);
+
+    const finalName = options.name || target.name;
+    const finalHsn = options.hsnCode || target.hsnCode || target.hsn_code || '999999';
+    const finalPrice = options.price !== undefined ? parseFloat(options.price) : target.price;
+    const finalCost = options.costPrice !== undefined ? parseFloat(options.costPrice) : target.costPrice;
+    const finalTax = options.taxRate !== undefined ? parseFloat(options.taxRate) : target.taxRate;
+    const finalUnit = options.unit || target.unit || 'pcs';
+    const finalCat = options.category || target.category || 'General';
+
+    // 1. Update local products state immediately
+    const updatedTargetProduct = {
+      ...target,
+      name: finalName,
+      hsnCode: finalHsn,
+      price: finalPrice,
+      costPrice: finalCost,
+      taxRate: finalTax,
+      unit: finalUnit,
+      category: finalCat,
+      stock: combinedStock,
+      updatedAt: new Date().toISOString()
+    };
+
+    setProducts(prev => {
+      const filtered = prev.filter(p => p.id !== sourceProductId).map(p => {
+        if (p.id === targetProductId) {
+          return updatedTargetProduct;
+        }
+        return p;
+      });
+      try {
+        localStorage.setItem('retail_products', JSON.stringify(filtered));
+      } catch {}
+      return filtered;
+    });
+
+    // 2. Update local Z-reports & consolidate same-day line items
+    setZReports(prev => {
+      const updatedReports = prev.map(rep => {
+        if (!rep.items || !Array.isArray(rep.items)) return rep;
+
+        const sourceLower = (source.name || '').toLowerCase().trim();
+        const targetLower = finalName.toLowerCase().trim();
+
+        const hasSource = rep.items.some(i => (i.productName || i.name || '').toLowerCase().trim() === sourceLower);
+        if (!hasSource) return rep;
+
+        // Reassign source items to target
+        const remappedItems = rep.items.map(it => {
+          const itName = (it.productName || it.name || '').toLowerCase().trim();
+          if (itName === sourceLower) {
+            return {
+              ...it,
+              name: finalName,
+              productName: finalName,
+              hsn: finalHsn,
+              hsnCode: finalHsn,
+              taxRate: finalTax
+            };
+          }
+          return it;
+        });
+
+        // Consolidate same-day items if multiple lines now share target name
+        const consolidatedItems = [];
+        const targetLines = [];
+
+        remappedItems.forEach(it => {
+          const itName = (it.productName || it.name || '').toLowerCase().trim();
+          if (itName === targetLower) {
+            targetLines.push(it);
+          } else {
+            consolidatedItems.push(it);
+          }
+        });
+
+        if (targetLines.length > 1) {
+          const first = targetLines[0];
+          const totalQty = targetLines.reduce((acc, it) => acc + (parseInt(it.quantity || it.qty, 10) || 1), 0);
+          const totalLineVal = targetLines.reduce((acc, it) => acc + (parseFloat(it.lineTotal || it.total) || 0), 0);
+          const effectiveUnitPrice = totalQty > 0 ? Math.round((totalLineVal / totalQty) * 100) / 100 : finalPrice;
+
+          consolidatedItems.push({
+            ...first,
+            name: finalName,
+            productName: finalName,
+            hsn: finalHsn,
+            hsnCode: finalHsn,
+            taxRate: finalTax,
+            quantity: totalQty,
+            qty: totalQty,
+            unitPrice: effectiveUnitPrice,
+            price: effectiveUnitPrice,
+            lineTotal: totalLineVal,
+            total: totalLineVal
+          });
+        } else if (targetLines.length === 1) {
+          consolidatedItems.push(targetLines[0]);
+        }
+
+        return {
+          ...rep,
+          items: consolidatedItems
+        };
+      });
+
+      try {
+        localStorage.setItem('retail_z_reports', JSON.stringify(updatedReports));
+      } catch {}
+      return updatedReports;
+    });
+
+    // 3. Remote DB Synchronization
+    if (isAuthenticated) {
+      try {
+        const res = await productsApi.merge(sourceProductId, targetProductId, options);
+        if (res.products) {
+          setProducts(sanitizeProducts(res.products, user?.email));
+        }
+        if (res.zReports) {
+          setZReports(sanitizeZReports(res.zReports, user?.id));
+        }
+      } catch (err) {
+        console.warn('Product merged locally, remote DB deferred:', err.message);
+      }
+    }
+
+    showToast(`Merged "${source.name}" into "${target.name}"`);
+    return { success: true };
+  };
+
   // Z-Report Actions with DB Persistence & Manual/Reviewed New Product Cataloging
   const addOrUpdateZReport = async (reportData, configuredNewProducts = []) => {
     const reportDate = reportData.date || new Date().toISOString().split('T')[0];
@@ -386,7 +532,8 @@ export const AppProvider = ({ children }) => {
 
         configuredNewProducts.forEach(item => {
           if (item.addToCatalog === false || item.action === 'merge') return;
-          const name = (item.name || item.productName || '').trim();
+          const rawName = (item.name || item.productName || '').trim();
+          const name = cleanProductName(rawName) || rawName;
           if (!name) return;
           const key = name.toLowerCase();
 
@@ -737,6 +884,7 @@ export const AppProvider = ({ children }) => {
         addProduct,
         updateProduct,
         deleteProduct,
+        mergeProducts,
         addOrUpdateZReport,
         deleteZReport,
         trashReports,

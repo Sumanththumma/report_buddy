@@ -26,6 +26,10 @@ import {
   extractZReportWithGemini,
   parseReceiptWithSmartHeuristic
 } from '../services/geminiService';
+import { 
+  cleanProductName, 
+  findBestCatalogMatch 
+} from '../utils/productMatcher';
 
 const COMMON_CATEGORIES = [
   'Sarees & Fabrics',
@@ -90,25 +94,32 @@ export const AIScanTab = ({ onOpenSettings }) => {
 
   const detectNewProducts = (itemsList) => {
     if (!itemsList || !Array.isArray(itemsList)) return [];
-    const existingMap = new Map();
-    (products || []).forEach(p => existingMap.set((p.name || '').toLowerCase().trim(), p));
     const discovered = [];
     const seen = new Set();
 
     itemsList.forEach(item => {
-      const name = (item.productName || item.name || '').trim();
-      if (!name) return;
-      if (isReceiptNoise(name)) return;
-      const lower = name.toLowerCase();
+      const rawName = (item.productName || item.name || '').trim();
+      if (!rawName) return;
+      if (isReceiptNoise(rawName)) return;
 
-      if (!existingMap.has(lower) && !seen.has(lower)) {
+      const matchResult = findBestCatalogMatch(rawName, products);
+      // If it auto-matches an authoritative catalog product (>= 80% similarity or exact),
+      // it is already mapped and should NOT clutter the new product review list!
+      if (matchResult.autoMatch && matchResult.bestMatch) return;
+
+      const cleanedName = matchResult.cleanedName || cleanProductName(rawName) || rawName;
+      const lower = cleanedName.toLowerCase();
+
+      if (!seen.has(lower)) {
         seen.add(lower);
         discovered.push({
           id: `new-prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-          originalName: name,
-          name: name,
+          originalName: cleanedName,
+          name: cleanedName,
           action: 'new', // 'new' | 'merge'
-          mergedIntoProductId: '',
+          mergedIntoProductId: matchResult.suggestedMatch && matchResult.bestMatch ? matchResult.bestMatch.id : '',
+          suggestedProduct: matchResult.suggestedMatch ? matchResult.bestMatch : null,
+          suggestedSimilarity: Math.round(matchResult.similarity * 100),
           category: '', // User must enter if action === 'new' and addToCatalog === true
           price: parseFloat(item.unitPrice || item.price) || 0,
           costPrice: Math.round((parseFloat(item.unitPrice || item.price) || 0) * 0.7),
@@ -197,9 +208,6 @@ export const AIScanTab = ({ onOpenSettings }) => {
 
       // Holy Grail Principle: For any scanned line items that match existing store products,
       // inherit the authoritative HSN code, GST rate, and unit from the catalog!
-      const existingMap = new Map();
-      (products || []).forEach(p => existingMap.set((p.name || '').toLowerCase().trim(), p));
-
       if (Array.isArray(data.items)) {
         data.items = data.items
           .filter(item => {
@@ -209,9 +217,10 @@ export const AIScanTab = ({ onOpenSettings }) => {
             return true;
           })
           .map(item => {
-            const key = (item.productName || item.name || '').trim().toLowerCase();
-            const match = existingMap.get(key);
-            if (match) {
+            const rawName = (item.productName || item.name || '').trim();
+            const matchResult = findBestCatalogMatch(rawName, products);
+            if (matchResult.autoMatch && matchResult.bestMatch) {
+              const match = matchResult.bestMatch;
               return {
                 ...item,
                 productName: match.name,
@@ -221,7 +230,11 @@ export const AIScanTab = ({ onOpenSettings }) => {
                 isNewProduct: false
               };
             }
-            return { ...item, isNewProduct: true };
+            return { 
+              ...item, 
+              productName: matchResult.cleanedName || cleanProductName(rawName) || rawName,
+              isNewProduct: true 
+            };
           });
       }
 
@@ -255,9 +268,6 @@ export const AIScanTab = ({ onOpenSettings }) => {
     const fallbackData = parseReceiptWithSmartHeuristic(rawText || 'Daily Sales Z-Report Total: 19800', products, selectedJournalDate);
     
     // Holy Grail Principle: Inherit curated catalog attributes
-    const existingMap = new Map();
-    (products || []).forEach(p => existingMap.set((p.name || '').toLowerCase().trim(), p));
-
     if (Array.isArray(fallbackData.items)) {
       fallbackData.items = fallbackData.items
         .filter(item => {
@@ -267,9 +277,10 @@ export const AIScanTab = ({ onOpenSettings }) => {
           return true;
         })
         .map(item => {
-          const key = (item.productName || item.name || '').trim().toLowerCase();
-          const match = existingMap.get(key);
-          if (match) {
+          const rawName = (item.productName || item.name || '').trim();
+          const matchResult = findBestCatalogMatch(rawName, products);
+          if (matchResult.autoMatch && matchResult.bestMatch) {
+            const match = matchResult.bestMatch;
             return {
               ...item,
               productName: match.name,
@@ -279,7 +290,11 @@ export const AIScanTab = ({ onOpenSettings }) => {
               isNewProduct: false
             };
           }
-          return { ...item, isNewProduct: true };
+          return { 
+            ...item, 
+            productName: matchResult.cleanedName || cleanProductName(rawName) || rawName,
+            isNewProduct: true 
+          };
         });
     }
 
@@ -864,6 +879,30 @@ export const AIScanTab = ({ onOpenSettings }) => {
                           />
                         </div>
                       </div>
+
+                      {/* Smart Similarity Alert: If OCR detected partial match with catalog */}
+                      {prod.suggestedProduct && prod.action !== 'merge' && (
+                        <div className="flex items-center justify-between p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/90 dark:border-amber-800/60 text-xs">
+                          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                            <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <div className="text-[11px] leading-tight">
+                              <span className="font-semibold">Similar to catalog item:</span>{' '}
+                              <strong className="underline">{prod.suggestedProduct.name}</strong>{' '}
+                              <span className="text-[10px] opacity-75 font-mono">({prod.suggestedSimilarity}% match)</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleUpdateNewProductConfig(pIdx, 'action', 'merge');
+                              handleUpdateNewProductConfig(pIdx, 'mergedIntoProductId', prod.suggestedProduct.id);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-display font-bold text-[10px] shrink-0 transition-transform active:scale-95 shadow-2xs"
+                          >
+                            Link to this item
+                          </button>
+                        </div>
+                      )}
 
                       {/* Action Mode Toggle: Add as New Product vs Merge into Existing */}
                       <div className="grid grid-cols-2 gap-1.5 p-1 bg-neutral-100 dark:bg-zinc-800/90 rounded-xl">

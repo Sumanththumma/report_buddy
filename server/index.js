@@ -444,6 +444,30 @@ app.delete('/api/products/:id', requireAuth, async (req, res) => {
   }
 });
 
+// Merge products and consolidate historical sales data
+app.post('/api/products/merge', requireAuth, async (req, res) => {
+  try {
+    const { sourceProductId, targetProductId, options = {} } = req.body;
+    if (!sourceProductId || !targetProductId) {
+      return res.status(400).json({ error: 'Both sourceProductId and targetProductId are required' });
+    }
+
+    const result = await dbAdapter.mergeProducts(req.user.id, sourceProductId, targetProductId, options);
+    const updatedProducts = await dbAdapter.getProducts(req.user.id);
+    const updatedZReports = await dbAdapter.getZReports(req.user.id);
+
+    res.json({
+      message: 'Products and historical sales records merged successfully',
+      result,
+      products: updatedProducts,
+      zReports: updatedZReports
+    });
+  } catch (err) {
+    console.error('Error merging products:', err);
+    res.status(500).json({ error: 'Failed to merge products: ' + err.message });
+  }
+});
+
 // -------------------------------------------------------------
 // END-OF-DAY (EOD) Z-REPORTS ROUTES
 // -------------------------------------------------------------

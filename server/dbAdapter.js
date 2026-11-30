@@ -290,6 +290,220 @@ export const deleteProduct = async (id, userId) => {
   }
 };
 
+export const mergeProducts = async (userId, sourceProductId, targetProductId, options = {}) => {
+  if (!userId || !sourceProductId || !targetProductId) {
+    throw new Error('User ID, source product ID, and target product ID are required');
+  }
+  if (sourceProductId === targetProductId) {
+    throw new Error('Cannot merge a product into itself');
+  }
+
+  if (isSupabaseEnabled()) {
+    // 1. Fetch both products
+    const { data: prods, error: fetchErr } = await supabase
+      .from('products')
+      .select('*')
+      .eq('user_id', userId)
+      .in('id', [sourceProductId, targetProductId]);
+    if (fetchErr) throw fetchErr;
+
+    const source = (prods || []).find(p => p.id === sourceProductId);
+    const target = (prods || []).find(p => p.id === targetProductId);
+    if (!source || !target) {
+      throw new Error('One or both products not found');
+    }
+
+    // 2. Resolve attributes and combined stock
+    const combinedStock = (options.combineStock !== false)
+      ? ((parseInt(target.stock, 10) || 0) + (parseInt(source.stock, 10) || 0))
+      : (parseInt(target.stock, 10) || 0);
+
+    const updatedTargetFields = {
+      name: options.name || target.name,
+      hsn_code: options.hsnCode || target.hsn_code,
+      price: options.price !== undefined ? parseFloat(options.price) : target.price,
+      cost_price: options.costPrice !== undefined ? parseFloat(options.costPrice) : target.cost_price,
+      tax_rate: options.taxRate !== undefined ? parseFloat(options.taxRate) : target.tax_rate,
+      unit: options.unit || target.unit,
+      category: options.category || target.category,
+      stock: combinedStock,
+      updated_at: new Date().toISOString()
+    };
+
+    // Update target product in Supabase
+    const { error: updErr } = await supabase
+      .from('products')
+      .update(updatedTargetFields)
+      .eq('id', targetProductId)
+      .eq('user_id', userId);
+    if (updErr) throw updErr;
+
+    // 3. Find historical sales items referencing source name
+    const { data: sourceItems, error: itemsErr } = await supabase
+      .from('z_report_items')
+      .select('*')
+      .eq('user_id', userId)
+      .ilike('product_name', source.name.trim());
+    if (itemsErr) throw itemsErr;
+
+    const affectedReportIds = Array.from(new Set((sourceItems || []).map(i => i.z_report_id)));
+
+    // Reassign all source items to target product name, HSN, and tax rate
+    if (sourceItems && sourceItems.length > 0) {
+      await supabase
+        .from('z_report_items')
+        .update({
+          product_name: updatedTargetFields.name,
+          hsn_code: updatedTargetFields.hsn_code,
+          tax_rate: updatedTargetFields.tax_rate
+        })
+        .eq('user_id', userId)
+        .ilike('product_name', source.name.trim());
+    }
+
+    // Consolidate same-day line items in affected reports
+    for (const repId of affectedReportIds) {
+      const { data: repItems } = await supabase
+        .from('z_report_items')
+        .select('*')
+        .eq('z_report_id', repId)
+        .ilike('product_name', updatedTargetFields.name.trim());
+
+      if (repItems && repItems.length > 1) {
+        const first = repItems[0];
+        const remaining = repItems.slice(1);
+        const totalQty = repItems.reduce((acc, it) => acc + (parseInt(it.quantity, 10) || 1), 0);
+        const totalVal = repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0);
+
+        await supabase
+          .from('z_report_items')
+          .update({
+            quantity: totalQty,
+            line_total: totalVal,
+            unit_price: totalQty > 0 ? Math.round((totalVal / totalQty) * 100) / 100 : first.unit_price
+          })
+          .eq('id', first.id);
+
+        const idsToDelete = remaining.map(r => r.id);
+        await supabase
+          .from('z_report_items')
+          .delete()
+          .in('id', idsToDelete);
+      }
+    }
+
+    // 4. Delete source product
+    await supabase.from('products').delete().eq('id', sourceProductId).eq('user_id', userId);
+
+    return {
+      success: true,
+      targetProduct: { id: targetProductId, userId, ...updatedTargetFields },
+      affectedReportsCount: affectedReportIds.length,
+      affectedItemsCount: (sourceItems || []).length
+    };
+  } else {
+    // SQLite implementation
+    const target = db.prepare('SELECT * FROM products WHERE id = ? AND user_id = ?').get(targetProductId, userId);
+    const source = db.prepare('SELECT * FROM products WHERE id = ? AND user_id = ?').get(sourceProductId, userId);
+
+    if (!target || !source) {
+      throw new Error('One or both products not found');
+    }
+
+    const combinedStock = (options.combineStock !== false)
+      ? ((parseInt(target.stock, 10) || 0) + (parseInt(source.stock, 10) || 0))
+      : (parseInt(target.stock, 10) || 0);
+
+    const finalName = options.name || target.name;
+    const finalHsn = options.hsnCode || target.hsn_code;
+    const finalPrice = options.price !== undefined ? parseFloat(options.price) : target.price;
+    const finalCost = options.costPrice !== undefined ? parseFloat(options.costPrice) : target.cost_price;
+    const finalTax = options.taxRate !== undefined ? parseFloat(options.taxRate) : target.tax_rate;
+    const finalUnit = options.unit || target.unit;
+    const finalCat = options.category || target.category;
+
+    // 1. Update target product
+    db.prepare(`
+      UPDATE products
+      SET name = ?, hsn_code = ?, price = ?, cost_price = ?, tax_rate = ?, unit = ?, category = ?, stock = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND user_id = ?
+    `).run(
+      finalName,
+      finalHsn,
+      finalPrice,
+      finalCost,
+      finalTax,
+      finalUnit,
+      finalCat,
+      combinedStock,
+      targetProductId,
+      userId
+    );
+
+    // 2. Find historical sales items referencing source name
+    const sourceItems = db.prepare(`
+      SELECT * FROM z_report_items 
+      WHERE user_id = ? AND LOWER(TRIM(product_name)) = LOWER(TRIM(?))
+    `).all(userId, source.name);
+
+    const affectedReportIds = Array.from(new Set(sourceItems.map(i => i.z_report_id)));
+
+    // Reassign all source items
+    db.prepare(`
+      UPDATE z_report_items
+      SET product_name = ?, hsn_code = ?, tax_rate = ?
+      WHERE user_id = ? AND LOWER(TRIM(product_name)) = LOWER(TRIM(?))
+    `).run(finalName, finalHsn, finalTax, userId, source.name);
+
+    // Consolidate same-day line items
+    for (const repId of affectedReportIds) {
+      const repItems = db.prepare(`
+        SELECT * FROM z_report_items
+        WHERE z_report_id = ? AND LOWER(TRIM(product_name)) = LOWER(TRIM(?))
+      `).all(repId, finalName);
+
+      if (repItems.length > 1) {
+        const first = repItems[0];
+        const remaining = repItems.slice(1);
+        const totalQty = repItems.reduce((acc, it) => acc + (parseInt(it.quantity, 10) || 1), 0);
+        const totalVal = repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0);
+        const resolvedUnitPrice = totalQty > 0 ? Math.round((totalVal / totalQty) * 100) / 100 : first.unit_price;
+
+        db.prepare(`
+          UPDATE z_report_items
+          SET quantity = ?, line_total = ?, unit_price = ?
+          WHERE id = ?
+        `).run(totalQty, totalVal, resolvedUnitPrice, first.id);
+
+        for (const rem of remaining) {
+          db.prepare('DELETE FROM z_report_items WHERE id = ?').run(rem.id);
+        }
+      }
+    }
+
+    // 3. Delete source product
+    db.prepare('DELETE FROM products WHERE id = ? AND user_id = ?').run(sourceProductId, userId);
+
+    return {
+      success: true,
+      targetProduct: {
+        id: targetProductId,
+        userId,
+        name: finalName,
+        hsnCode: finalHsn,
+        price: finalPrice,
+        costPrice: finalCost,
+        taxRate: finalTax,
+        unit: finalUnit,
+        category: finalCat,
+        stock: combinedStock
+      },
+      affectedReportsCount: affectedReportIds.length,
+      affectedItemsCount: sourceItems.length
+    };
+  }
+};
+
 // -------------------------------------------------------------
 // Z-REPORTS OPERATIONS
 // -------------------------------------------------------------

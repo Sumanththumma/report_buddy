@@ -11,17 +11,110 @@ import {
   Tag, 
   Boxes, 
   AlertTriangle,
-  Sparkles
+  AlertCircle,
+  Sparkles,
+  GitMerge,
+  ArrowLeftRight,
+  Loader2
 } from 'lucide-react';
+import { detectCatalogDuplicates, calculateSimilarity } from '../utils/productMatcher';
 
 export const ProductsTab = () => {
-  const { products, addProduct, updateProduct, deleteProduct, shopProfile, setActiveTab } = useApp();
+  const { 
+    products, 
+    zReports, 
+    addProduct, 
+    updateProduct, 
+    deleteProduct, 
+    mergeProducts, 
+    shopProfile, 
+    setActiveTab, 
+    showToast 
+  } = useApp();
 
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [productToDelete, setProductToDelete] = useState(null);
+
+  // Duplicates Scanner & Merge State
+  const [isScanDuplicatesOpen, setIsScanDuplicatesOpen] = useState(false);
+  const detectedDuplicates = detectCatalogDuplicates(products);
+
+  const [mergeState, setMergeState] = useState(null);
+  // { sourceProduct, targetProduct, targetProductId, chosenHsn, chosenPrice, combineStock, isSubmitting }
+
+  const openMergeModal = (prod, targetProd = null) => {
+    const otherProducts = products.filter(p => p.id !== prod.id);
+    let defaultTarget = targetProd;
+    if (!defaultTarget && otherProducts.length > 0) {
+      let highestSim = 0;
+      let bestMatch = otherProducts[0];
+      otherProducts.forEach(p => {
+        const sim = calculateSimilarity(prod.name, p.name);
+        if (sim > highestSim) {
+          highestSim = sim;
+          bestMatch = p;
+        }
+      });
+      defaultTarget = bestMatch;
+    }
+
+    setMergeState({
+      sourceProduct: prod,
+      targetProduct: defaultTarget,
+      targetProductId: defaultTarget ? defaultTarget.id : '',
+      chosenHsn: 'target',
+      chosenPrice: 'target',
+      combineStock: true,
+      isSubmitting: false
+    });
+  };
+
+  const handleSwapMergeRoles = () => {
+    if (!mergeState || !mergeState.targetProduct) return;
+    setMergeState(prev => ({
+      ...prev,
+      sourceProduct: prev.targetProduct,
+      targetProduct: prev.sourceProduct,
+      targetProductId: prev.sourceProduct.id,
+      chosenHsn: 'target',
+      chosenPrice: 'target'
+    }));
+  };
+
+  const handleConfirmMerge = async () => {
+    if (!mergeState || !mergeState.sourceProduct || !mergeState.targetProduct) return;
+    setMergeState(prev => ({ ...prev, isSubmitting: true }));
+    try {
+      const options = {
+        combineStock: mergeState.combineStock,
+        hsnCode: mergeState.chosenHsn === 'source' ? mergeState.sourceProduct.hsnCode : mergeState.targetProduct.hsnCode,
+        price: mergeState.chosenPrice === 'source' ? mergeState.sourceProduct.price : mergeState.targetProduct.price
+      };
+      await mergeProducts(mergeState.sourceProduct.id, mergeState.targetProduct.id, options);
+      setMergeState(null);
+    } catch (err) {
+      if (showToast) showToast('Merge failed: ' + err.message, 'error');
+      setMergeState(prev => ({ ...prev, isSubmitting: false }));
+    }
+  };
+
+  const getMergeImpact = () => {
+    if (!mergeState || !mergeState.sourceProduct) return { affectedSalesCount: 0, affectedReportsCount: 0 };
+    const sourceNameLower = (mergeState.sourceProduct.name || '').toLowerCase().trim();
+    const affectedReports = (zReports || []).filter(r => 
+      r.items?.some(it => (it.productName || it.name || '').toLowerCase().trim() === sourceNameLower)
+    );
+    const affectedSalesCount = affectedReports.reduce((acc, r) => 
+      acc + (r.items?.filter(it => (it.productName || it.name || '').toLowerCase().trim() === sourceNameLower).length || 0), 0
+    );
+    return {
+      affectedSalesCount,
+      affectedReportsCount: affectedReports.length
+    };
+  };
 
   // Dynamic categories computed from user's authentic products
   const categoryList = Array.from(new Set(products.map(p => (p.category || 'General').trim()).filter(Boolean)));
@@ -109,14 +202,94 @@ export const ProductsTab = () => {
             </p>
           </div>
 
-          <button
-            onClick={openAddModal}
-            className="py-1.5 px-3 rounded-full bg-gradient-to-r from-rust-700 to-copper-600 text-white font-display font-bold text-xs flex items-center gap-1 shadow-spray-rust hover:opacity-95 transition-all active:scale-[0.98]"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Item
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsScanDuplicatesOpen(!isScanDuplicatesOpen)}
+              className={`py-1.5 px-3 rounded-full font-display font-bold text-xs flex items-center gap-1.5 transition-all active:scale-[0.98] border ${
+                isScanDuplicatesOpen || detectedDuplicates.length > 0
+                  ? 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60'
+                  : 'bg-neutral-100 hover:bg-neutral-200 dark:bg-zinc-800 text-neutral-700 dark:text-zinc-300 border-neutral-200 dark:border-zinc-700'
+              }`}
+              title="Find potential duplicate products in catalog"
+            >
+              <GitMerge className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400" />
+              <span>Find Duplicates</span>
+              {detectedDuplicates.length > 0 && (
+                <span className="w-4 h-4 rounded-full bg-amber-500 text-white text-[9px] flex items-center justify-center font-bold">
+                  {detectedDuplicates.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={openAddModal}
+              className="py-1.5 px-3 rounded-full bg-gradient-to-r from-rust-700 to-copper-600 text-white font-display font-bold text-xs flex items-center gap-1 shadow-spray-rust hover:opacity-95 transition-all active:scale-[0.98]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Item
+            </button>
+          </div>
         </div>
+
+        {/* Automated Duplicate Detection Drawer */}
+        {isScanDuplicatesOpen && (
+          <div className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-3 animate-fade-in">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h4 className="font-display font-bold text-xs text-amber-900 dark:text-amber-200">
+                  Potential Duplicates Detected ({detectedDuplicates.length})
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsScanDuplicatesOpen(false)}
+                className="text-amber-700 hover:text-amber-900 dark:text-amber-400 text-xs font-semibold"
+              >
+                Close
+              </button>
+            </div>
+
+            {detectedDuplicates.length === 0 ? (
+              <p className="text-[11px] text-neutral-600 dark:text-zinc-400">
+                ✨ Your catalog is clean! No duplicate or highly similar product names were detected.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                {detectedDuplicates.map((pair, idx) => (
+                  <div
+                    key={idx}
+                    className="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-amber-200/80 dark:border-amber-800/50 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-neutral-900 dark:text-neutral-100">{pair.product1.name}</span>
+                        <span className="text-[10px] text-amber-700 dark:text-amber-400 font-bold px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950 border border-amber-300 dark:border-amber-800">
+                          {pair.similarity}% Match
+                        </span>
+                        <span className="text-neutral-400">↔</span>
+                        <span className="font-bold text-neutral-900 dark:text-neutral-100">{pair.product2.name}</span>
+                      </div>
+                      <div className="text-[10px] text-neutral-500 dark:text-zinc-400 mt-0.5">
+                        HSNs: {pair.product1.hsnCode || 'N/A'} vs {pair.product2.hsnCode || 'N/A'} • Stocks: {pair.product1.stock} vs {pair.product2.stock}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openMergeModal(pair.product2, pair.product1)}
+                      className="py-1 px-3 rounded-lg bg-rust-600 hover:bg-rust-700 text-white font-display font-bold text-[11px] flex items-center gap-1 shrink-0 shadow-2xs transition-transform active:scale-95"
+                    >
+                      <GitMerge className="w-3 h-3" />
+                      Merge
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Search Bar */}
         <div className="relative">
@@ -216,6 +389,15 @@ export const ProductsTab = () => {
 
                   {/* Actions */}
                   <div className="flex items-center space-x-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openMergeModal(product)}
+                      disabled={products.length <= 1}
+                      className="p-1.5 rounded-lg text-neutral-500 hover:text-rust-600 dark:hover:text-rust-400 hover:bg-rust-50 dark:hover:bg-rust-950/30 transition-colors disabled:opacity-30 disabled:pointer-events-none"
+                      title="Merge into another product"
+                    >
+                      <GitMerge className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       onClick={() => openEditModal(product)}
                       className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-900 dark:hover:text-zinc-100 hover:bg-neutral-100 dark:hover:bg-zinc-800 transition-colors"
@@ -517,6 +699,267 @@ export const ProductsTab = () => {
                 Yes, Delete
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Merge Products & Sales Data Modal */}
+      {mergeState && mergeState.sourceProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+          <div className="bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 rounded-3xl max-w-lg w-full p-5 shadow-2xl space-y-4 animate-scale-up max-h-[90vh] overflow-y-auto">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-rust-50 dark:bg-rust-950/60 border border-rust-200 dark:border-rust-800/60 text-rust-600 dark:text-rust-400 flex items-center justify-center shrink-0">
+                  <GitMerge className="w-5 h-5 stroke-[2]" />
+                </div>
+                <div>
+                  <h3 className="font-display font-bold text-sm text-neutral-900 dark:text-neutral-100 flex items-center gap-1.5">
+                    Merge Catalog Products
+                  </h3>
+                  <p className="text-[11px] text-neutral-500 dark:text-zinc-400 mt-0.5">
+                    Consolidate duplicates, HSN codes, and past sales into one master item.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMergeState(null)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-zinc-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Target Master Selector */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-display font-bold text-neutral-800 dark:text-zinc-200 flex items-center gap-1.5">
+                <Package className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400" />
+                Select Master Target Product (Survives):
+              </label>
+              <select
+                value={mergeState.targetProductId}
+                onChange={(e) => {
+                  const newTarget = products.find(p => p.id === e.target.value);
+                  setMergeState(prev => ({
+                    ...prev,
+                    targetProductId: e.target.value,
+                    targetProduct: newTarget
+                  }));
+                }}
+                className="w-full text-xs font-semibold bg-neutral-50 dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-3 py-2 text-neutral-900 dark:text-neutral-100 outline-none focus:border-rust-500"
+              >
+                <option value="">-- Choose Master Product --</option>
+                {products
+                  .filter(p => p.id !== mergeState.sourceProduct.id)
+                  .sort((a, b) => calculateSimilarity(mergeState.sourceProduct.name, b.name) - calculateSimilarity(mergeState.sourceProduct.name, a.name))
+                  .map(p => {
+                    const sim = Math.round(calculateSimilarity(mergeState.sourceProduct.name, p.name) * 100);
+                    return (
+                      <option key={p.id} value={p.id}>
+                        {p.name} (HSN: {p.hsnCode || 'N/A'}, {shopProfile.currency}{p.price}, {p.stock} in stock){sim >= 50 ? ` • ${sim}% similar` : ''}
+                      </option>
+                    );
+                  })}
+              </select>
+            </div>
+
+            {mergeState.targetProduct && (
+              <>
+                {/* Visual Flow / Side-by-Side Comparison */}
+                <div className="relative pt-1">
+                  <div className="grid grid-cols-2 gap-2">
+                    {/* Source (Duplicate to be removed) */}
+                    <div className="p-3 rounded-2xl bg-red-50/50 dark:bg-red-950/20 border border-red-200/80 dark:border-red-900/40 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-300">
+                          DUPLICATE (REMOVED)
+                        </span>
+                      </div>
+                      <div>
+                        <span className="font-display font-bold text-xs text-neutral-900 dark:text-neutral-100 block truncate" title={mergeState.sourceProduct.name}>
+                          {mergeState.sourceProduct.name}
+                        </span>
+                        <div className="text-[10px] text-neutral-500 dark:text-zinc-400 space-y-0.5 mt-1 font-mono">
+                          <div>HSN: <span className="font-bold">{mergeState.sourceProduct.hsnCode || 'N/A'}</span></div>
+                          <div>Price: <span className="font-bold">{shopProfile.currency}{mergeState.sourceProduct.price}</span></div>
+                          <div>Stock: <span className="font-bold">{mergeState.sourceProduct.stock || 0} units</span></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Target (Master to survive) */}
+                    <div className="p-3 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300">
+                          MASTER (SURVIVES)
+                        </span>
+                      </div>
+                      <div>
+                        <span className="font-display font-bold text-xs text-neutral-900 dark:text-neutral-100 block truncate" title={mergeState.targetProduct.name}>
+                          {mergeState.targetProduct.name}
+                        </span>
+                        <div className="text-[10px] text-neutral-500 dark:text-zinc-400 space-y-0.5 mt-1 font-mono">
+                          <div>HSN: <span className="font-bold">{mergeState.targetProduct.hsnCode || 'N/A'}</span></div>
+                          <div>Price: <span className="font-bold">{shopProfile.currency}{mergeState.targetProduct.price}</span></div>
+                          <div>Stock: <span className="font-bold">{mergeState.targetProduct.stock || 0} units</span></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Swap Direction Button in the Center */}
+                  <div className="flex justify-center -my-2.5 relative z-10">
+                    <button
+                      type="button"
+                      onClick={handleSwapMergeRoles}
+                      className="py-1 px-2.5 rounded-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 shadow-md text-xs font-display font-bold text-neutral-700 dark:text-zinc-200 flex items-center gap-1 hover:border-rust-500 transition-all active:scale-95"
+                      title="Swap Master and Duplicate"
+                    >
+                      <ArrowLeftRight className="w-3 h-3 text-rust-600 dark:text-rust-400" />
+                      <span>Swap Roles</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Attribute & Stock Preferences */}
+                <div className="p-3 rounded-2xl bg-neutral-50 dark:bg-zinc-850 border border-neutral-200/70 dark:border-zinc-800 space-y-2.5 text-xs">
+                  <div className="font-display font-bold text-neutral-800 dark:text-zinc-200">
+                    Resolution & Inventory Options:
+                  </div>
+
+                  {/* Stock Combination */}
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mergeState.combineStock}
+                      onChange={(e) => setMergeState(prev => ({ ...prev, combineStock: e.target.checked }))}
+                      className="rounded accent-rust-600 w-3.5 h-3.5"
+                    />
+                    <span className="text-[11px] text-neutral-700 dark:text-zinc-300">
+                      Combine inventory stock: <strong className="text-neutral-900 dark:text-neutral-100">{mergeState.targetProduct.stock || 0}</strong> + <strong className="text-neutral-900 dark:text-neutral-100">{mergeState.sourceProduct.stock || 0}</strong> = <strong className="text-emerald-600 dark:text-emerald-400 font-bold">{((mergeState.targetProduct.stock || 0) + (mergeState.sourceProduct.stock || 0))} units</strong>
+                    </span>
+                  </label>
+
+                  {/* HSN Code Choice (if different) */}
+                  {mergeState.sourceProduct.hsnCode !== mergeState.targetProduct.hsnCode && (
+                    <div className="pt-1.5 border-t border-neutral-200/60 dark:border-zinc-800 space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-zinc-400 block">
+                        HSN Code Discrepancy:
+                      </span>
+                      <div className="flex gap-4">
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="radio"
+                            name="hsnChoice"
+                            checked={mergeState.chosenHsn === 'target'}
+                            onChange={() => setMergeState(prev => ({ ...prev, chosenHsn: 'target' }))}
+                            className="accent-rust-600"
+                          />
+                          <span>Keep Master: <strong className="font-mono">{mergeState.targetProduct.hsnCode || 'N/A'}</strong></span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="radio"
+                            name="hsnChoice"
+                            checked={mergeState.chosenHsn === 'source'}
+                            onChange={() => setMergeState(prev => ({ ...prev, chosenHsn: 'source' }))}
+                            className="accent-rust-600"
+                          />
+                          <span>Use Duplicate: <strong className="font-mono">{mergeState.sourceProduct.hsnCode || 'N/A'}</strong></span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Selling Price Choice (if different) */}
+                  {mergeState.sourceProduct.price !== mergeState.targetProduct.price && (
+                    <div className="pt-1.5 border-t border-neutral-200/60 dark:border-zinc-800 space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-zinc-400 block">
+                        Selling Price Discrepancy:
+                      </span>
+                      <div className="flex gap-4">
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="radio"
+                            name="priceChoice"
+                            checked={mergeState.chosenPrice === 'target'}
+                            onChange={() => setMergeState(prev => ({ ...prev, chosenPrice: 'target' }))}
+                            className="accent-rust-600"
+                          />
+                          <span>Keep Master: <strong>{shopProfile.currency}{mergeState.targetProduct.price}</strong></span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="radio"
+                            name="priceChoice"
+                            checked={mergeState.chosenPrice === 'source'}
+                            onChange={() => setMergeState(prev => ({ ...prev, chosenPrice: 'source' }))}
+                            className="accent-rust-600"
+                          />
+                          <span>Use Duplicate: <strong>{shopProfile.currency}{mergeState.sourceProduct.price}</strong></span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Impact Summary Banner */}
+                {(() => {
+                  const impact = getMergeImpact();
+                  return (
+                    <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs space-y-1">
+                      <div className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-200 text-xs">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        Historical Sales Consolidation:
+                      </div>
+                      <p className="text-[11px] text-amber-800/90 dark:text-amber-300 leading-snug">
+                        {impact.affectedSalesCount > 0 ? (
+                          <>
+                            <strong>{impact.affectedSalesCount} sales records</strong> across <strong>{impact.affectedReportsCount} daily reports</strong> referencing <em>"{mergeState.sourceProduct.name}"</em> will be permanently reassigned to <strong>"{mergeState.targetProduct.name}"</strong>. Same-day entries will be unified cleanly.
+                          </>
+                        ) : (
+                          <>
+                            No historical sales records were found for <em>"{mergeState.sourceProduct.name}"</em>. It will simply be merged and removed from your catalog.
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  );
+                })()}
+
+                {/* Actions */}
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={mergeState.isSubmitting}
+                    onClick={() => setMergeState(null)}
+                    className="py-2.5 px-3 rounded-xl bg-neutral-100 hover:bg-neutral-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-neutral-800 dark:text-zinc-200 font-display font-semibold text-xs transition-colors"
+                  >
+                    Cancel
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={mergeState.isSubmitting || !mergeState.targetProduct}
+                    onClick={handleConfirmMerge}
+                    className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-rust-700 to-copper-600 text-white font-display font-bold text-xs transition-all shadow-spray-rust flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-50"
+                  >
+                    {mergeState.isSubmitting ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Merging Data...
+                      </>
+                    ) : (
+                      <>
+                        <GitMerge className="w-3.5 h-3.5" />
+                        Confirm & Merge Items
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

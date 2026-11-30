@@ -78,6 +78,10 @@ export const productsApi = {
   }),
   delete: (id) => request(`/products/${id}`, {
     method: 'DELETE'
+  }),
+  merge: (sourceProductId, targetProductId, options = {}) => request('/products/merge', {
+    method: 'POST',
+    body: JSON.stringify({ sourceProductId, targetProductId, options })
   })
 };
 
