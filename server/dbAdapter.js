@@ -55,6 +55,27 @@ const formatZReportRow = (r, items = []) => ({
 
 export const isCloudDatabase = () => isSupabaseEnabled();
 
+const isMissingSchemaError = (err) => {
+  if (!err) return false;
+  const code = err.code || '';
+  const msg = err.message || '';
+  return (
+    code === 'PGRST205' ||
+    code === 'PGRST204' ||
+    code === '42P01' ||
+    code === '42703' ||
+    /schema cache|does not exist|could not find the table|could not find the '.*' column/i.test(msg)
+  );
+};
+
+const isIntegerTypeError = (err) => {
+  if (!err) return false;
+  return err.code === '22P02' || /invalid input syntax for type integer/i.test(err.message || '');
+};
+
+const SUPABASE_MIGRATION_HINT =
+  'Your Supabase database needs the latest schema migration (NUMERIC quantities, product_id & product_aliases). Run the migration SQL from supabase_schema.sql in your Supabase SQL Editor.';
+
 export const getDbEngineName = () => {
   return isSupabaseEnabled()
     ? 'Supabase Cloud PostgreSQL (Multi-Device Persistent)'
@@ -415,7 +436,7 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
 
     // Reassign all source items to target product id, name, HSN, and tax rate
     if (sourceItems && sourceItems.length > 0) {
-      await supabase
+      const { error: updItemsErr } = await supabase
         .from('z_report_items')
         .update({
           product_id: targetProductId,
@@ -425,6 +446,19 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
         })
         .eq('user_id', userId)
         .ilike('product_name', source.name.trim());
+      if (updItemsErr && isMissingSchemaError(updItemsErr)) {
+        await supabase
+          .from('z_report_items')
+          .update({
+            product_name: updatedTargetFields.name,
+            hsn_code: updatedTargetFields.hsn_code,
+            tax_rate: updatedTargetFields.tax_rate
+          })
+          .eq('user_id', userId)
+          .ilike('product_name', source.name.trim());
+      } else if (updItemsErr) {
+        throw updItemsErr;
+      }
     }
 
     // Consolidate same-day line items in affected reports
@@ -441,7 +475,7 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
         const totalQty = roundQty(repItems.reduce((acc, it) => acc + parseDecimalQty(it.quantity, 1), 0));
         const totalVal = roundMoney(repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0));
 
-        await supabase
+        const { error: consErr } = await supabase
           .from('z_report_items')
           .update({
             product_id: targetProductId,
@@ -450,6 +484,20 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
             unit_price: totalQty > 0 ? Math.round((totalVal / totalQty) * 100) / 100 : first.unit_price
           })
           .eq('id', first.id);
+        if (consErr && isMissingSchemaError(consErr)) {
+          await supabase
+            .from('z_report_items')
+            .update({
+              quantity: totalQty,
+              line_total: totalVal,
+              unit_price: totalQty > 0 ? Math.round((totalVal / totalQty) * 100) / 100 : first.unit_price
+            })
+            .eq('id', first.id);
+        } else if (consErr && isIntegerTypeError(consErr)) {
+          throw new Error(SUPABASE_MIGRATION_HINT);
+        } else if (consErr) {
+          throw consErr;
+        }
 
         const idsToDelete = remaining.map(r => r.id);
         await supabase
@@ -462,12 +510,19 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
     // Persist alias so future scans of source name resolve automatically
     await upsertProductAlias(userId, targetProductId, source.name);
 
-    // Reassign any existing aliases pointing to sourceProductId
-    await supabase
+    // Reassign any existing aliases pointing to sourceProductId (skip safely if Supabase table not yet created)
+    const { error: aliasUpdErr } = await supabase
       .from('product_aliases')
       .update({ product_id: targetProductId })
       .eq('user_id', userId)
       .eq('product_id', sourceProductId);
+    if (aliasUpdErr && !isMissingSchemaError(aliasUpdErr)) {
+      console.warn('Supabase alias reassignment warning:', aliasUpdErr.message);
+    }
+    try {
+      db.prepare('UPDATE product_aliases SET product_id = ? WHERE user_id = ? AND product_id = ?')
+        .run(targetProductId, userId, sourceProductId);
+    } catch {}
 
     // 4. Delete source product
     await supabase.from('products').delete().eq('id', sourceProductId).eq('user_id', userId);
@@ -612,7 +667,10 @@ export const getZReports = async (userId, month = null, limit = 100) => {
     const { data: reports, error: repErr } = await query
       .order('date', { ascending: false })
       .limit(parsedLimit);
-    if (repErr) throw repErr;
+    if (repErr) {
+      if (isIntegerTypeError(repErr)) throw new Error(SUPABASE_MIGRATION_HINT);
+      throw repErr;
+    }
 
     const reportIds = (reports || []).map(r => r.id);
     let items = [];
@@ -850,7 +908,10 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
       raw_image_url: reportData.rawImageUrl || null,
       notes: reportData.notes || null
     }]);
-    if (repErr) throw repErr;
+    if (repErr) {
+      if (isIntegerTypeError(repErr)) throw new Error(SUPABASE_MIGRATION_HINT);
+      throw repErr;
+    }
 
     // 3. Fetch existing catalog products to uphold the Holy Grail principle
     const { data: existingProds } = await supabase
@@ -934,7 +995,17 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
         };
       });
       const { error: itemErr } = await supabase.from('z_report_items').insert(formattedItems);
-      if (itemErr) throw itemErr;
+      if (itemErr && isMissingSchemaError(itemErr)) {
+        const legacyItems = formattedItems.map(({ product_id, ...rest }) => rest);
+        const { error: legacyErr } = await supabase.from('z_report_items').insert(legacyItems);
+        if (legacyErr) {
+          if (isIntegerTypeError(legacyErr)) throw new Error(SUPABASE_MIGRATION_HINT);
+          throw legacyErr;
+        }
+      } else if (itemErr) {
+        if (isIntegerTypeError(itemErr)) throw new Error(SUPABASE_MIGRATION_HINT);
+        throw itemErr;
+      }
     }
 
     return getZReportByDate(reportData.userId, targetDate);
@@ -2003,6 +2074,32 @@ const formatAliasRow = (a) => ({
   createdAt: a.created_at
 });
 
+const sqliteGetAliases = (userId) => {
+  const rows = db.prepare('SELECT * FROM product_aliases WHERE user_id = ? ORDER BY created_at DESC').all(userId);
+  return rows.map(formatAliasRow);
+};
+
+const sqliteUpsertAlias = (userId, productId, cleanAlias, norm, id) => {
+  const existing = db.prepare('SELECT * FROM product_aliases WHERE user_id = ? AND normalized_alias = ?').get(userId, norm);
+  if (existing) {
+    db.prepare('UPDATE product_aliases SET product_id = ?, alias_name = ? WHERE id = ?')
+      .run(productId, cleanAlias, existing.id);
+    return formatAliasRow({ ...existing, product_id: productId, alias_name: cleanAlias });
+  }
+  db.prepare(`
+    INSERT INTO product_aliases (id, user_id, product_id, alias_name, normalized_alias)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(id, userId, productId, cleanAlias, norm);
+  return formatAliasRow({
+    id,
+    user_id: userId,
+    product_id: productId,
+    alias_name: cleanAlias,
+    normalized_alias: norm,
+    created_at: new Date().toISOString()
+  });
+};
+
 export const getProductAliases = async (userId) => {
   if (!userId) return [];
   if (isSupabaseEnabled()) {
@@ -2012,13 +2109,15 @@ export const getProductAliases = async (userId) => {
       .eq('user_id', userId)
       .order('created_at', { ascending: false });
     if (error) {
+      if (isMissingSchemaError(error)) {
+        return sqliteGetAliases(userId);
+      }
       console.warn('Supabase product_aliases query warning:', error.message);
       return [];
     }
     return (data || []).map(formatAliasRow);
   } else {
-    const rows = db.prepare('SELECT * FROM product_aliases WHERE user_id = ? ORDER BY created_at DESC').all(userId);
-    return rows.map(formatAliasRow);
+    return sqliteGetAliases(userId);
   }
 };
 
@@ -2030,12 +2129,17 @@ export const upsertProductAlias = async (userId, productId, aliasName) => {
   const id = `alias-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
   if (isSupabaseEnabled()) {
-    const { data: existing } = await supabase
+    const { data: existing, error: selErr } = await supabase
       .from('product_aliases')
       .select('*')
       .eq('user_id', userId)
       .eq('normalized_alias', norm)
       .maybeSingle();
+
+    if (selErr && isMissingSchemaError(selErr)) {
+      console.warn('Supabase product_aliases table missing — storing alias in local SQLite cache.');
+      return sqliteUpsertAlias(userId, productId, cleanAlias, norm, id);
+    }
 
     if (existing) {
       const { data, error } = await supabase
@@ -2044,6 +2148,9 @@ export const upsertProductAlias = async (userId, productId, aliasName) => {
         .eq('id', existing.id)
         .select('*')
         .single();
+      if (error && isMissingSchemaError(error)) {
+        return sqliteUpsertAlias(userId, productId, cleanAlias, norm, id);
+      }
       if (error) throw error;
       return formatAliasRow(data);
     }
@@ -2059,27 +2166,14 @@ export const upsertProductAlias = async (userId, productId, aliasName) => {
       }])
       .select('*')
       .single();
+    if (error && isMissingSchemaError(error)) {
+      console.warn('Supabase product_aliases table missing — storing alias in local SQLite cache.');
+      return sqliteUpsertAlias(userId, productId, cleanAlias, norm, id);
+    }
     if (error) throw error;
     return formatAliasRow(data);
   } else {
-    const existing = db.prepare('SELECT * FROM product_aliases WHERE user_id = ? AND normalized_alias = ?').get(userId, norm);
-    if (existing) {
-      db.prepare('UPDATE product_aliases SET product_id = ?, alias_name = ? WHERE id = ?')
-        .run(productId, cleanAlias, existing.id);
-      return formatAliasRow({ ...existing, product_id: productId, alias_name: cleanAlias });
-    }
-    db.prepare(`
-      INSERT INTO product_aliases (id, user_id, product_id, alias_name, normalized_alias)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(id, userId, productId, cleanAlias, norm);
-    return formatAliasRow({
-      id,
-      user_id: userId,
-      product_id: productId,
-      alias_name: cleanAlias,
-      normalized_alias: norm,
-      created_at: new Date().toISOString()
-    });
+    return sqliteUpsertAlias(userId, productId, cleanAlias, norm, id);
   }
 };
 
@@ -2087,6 +2181,10 @@ export const deleteProductAlias = async (id, userId) => {
   if (!id || !userId) return;
   if (isSupabaseEnabled()) {
     const { error } = await supabase.from('product_aliases').delete().eq('id', id).eq('user_id', userId);
+    if (error && isMissingSchemaError(error)) {
+      db.prepare('DELETE FROM product_aliases WHERE id = ? AND user_id = ?').run(id, userId);
+      return;
+    }
     if (error) throw error;
   } else {
     db.prepare('DELETE FROM product_aliases WHERE id = ? AND user_id = ?').run(id, userId);
@@ -2129,7 +2227,7 @@ export const applyReconciliation = async (userId, { duplicateMerges = [], aliasL
 
     if (al.reassignHistorical !== false) {
       if (isSupabaseEnabled()) {
-        await supabase
+        const { error: alUpdErr } = await supabase
           .from('z_report_items')
           .update({
             product_id: targetProd.id,
@@ -2140,6 +2238,21 @@ export const applyReconciliation = async (userId, { duplicateMerges = [], aliasL
           })
           .eq('user_id', userId)
           .ilike('product_name', al.aliasName.trim());
+        if (alUpdErr && isMissingSchemaError(alUpdErr)) {
+          const { error: legacyAlErr } = await supabase
+            .from('z_report_items')
+            .update({
+              product_name: targetProd.name,
+              hsn_code: targetProd.hsnCode,
+              tax_rate: targetProd.taxRate,
+              unit: targetProd.unit
+            })
+            .eq('user_id', userId)
+            .ilike('product_name', al.aliasName.trim());
+          if (legacyAlErr) throw legacyAlErr;
+        } else if (alUpdErr) {
+          throw alUpdErr;
+        }
       } else {
         db.prepare(`
           UPDATE z_report_items
@@ -2160,7 +2273,7 @@ export const applyReconciliation = async (userId, { duplicateMerges = [], aliasL
     for (const fix of fixesToApply) {
       if (!fix.itemId) continue;
       if (isSupabaseEnabled()) {
-        await supabase
+        const { error: fixErr } = await supabase
           .from('z_report_items')
           .update({
             product_id: fix.productId,
@@ -2173,6 +2286,27 @@ export const applyReconciliation = async (userId, { duplicateMerges = [], aliasL
           })
           .eq('id', fix.itemId)
           .eq('user_id', userId);
+        if (fixErr && isMissingSchemaError(fixErr)) {
+          const { error: legacyFixErr } = await supabase
+            .from('z_report_items')
+            .update({
+              product_name: fix.productName,
+              hsn_code: fix.after.hsnCode,
+              quantity: fix.after.quantity,
+              unit_price: fix.after.unitPrice,
+              line_total: fix.after.lineTotal,
+              tax_rate: fix.after.taxRate
+            })
+            .eq('id', fix.itemId)
+            .eq('user_id', userId);
+          if (legacyFixErr) {
+            if (isIntegerTypeError(legacyFixErr)) throw new Error(SUPABASE_MIGRATION_HINT);
+            throw legacyFixErr;
+          }
+        } else if (fixErr) {
+          if (isIntegerTypeError(fixErr)) throw new Error(SUPABASE_MIGRATION_HINT);
+          throw fixErr;
+        }
       } else {
         db.prepare(`
           UPDATE z_report_items
@@ -2211,11 +2345,15 @@ export const applyReconciliation = async (userId, { duplicateMerges = [], aliasL
         const gross = roundMoney((repItems || []).reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0));
         const net = Math.max(0, roundMoney(gross - (parseFloat(rep?.discount) || 0)));
 
-        await supabase
+        const { error: repUpdErr } = await supabase
           .from('z_reports')
           .update({ total_items_sold: totalQty, gross_sales: gross, net_sales: net })
           .eq('id', repId)
           .eq('user_id', userId);
+        if (repUpdErr) {
+          if (isIntegerTypeError(repUpdErr)) throw new Error(SUPABASE_MIGRATION_HINT);
+          throw repUpdErr;
+        }
       } else {
         const repItems = db.prepare('SELECT quantity, line_total FROM z_report_items WHERE z_report_id = ?').all(repId);
         const rep = db.prepare('SELECT discount FROM z_reports WHERE id = ?').get(repId);

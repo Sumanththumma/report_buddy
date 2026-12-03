@@ -110,8 +110,6 @@ export const initDatabase = () => {
       alias_name TEXT NOT NULL,
       normalized_alias TEXT NOT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
       UNIQUE(user_id, normalized_alias)
     );
 
