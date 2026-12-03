@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { useAuth } from './AuthContext';
 import { productsApi, zReportsApi, backupApi } from '../services/api';
 import { cleanProductName } from '../utils/productMatcher';
+import { exportMonthlyReportExcel as exportMonthlyReportExcelHelper } from '../utils/excelExport';
 
 const AppContext = createContext();
 
@@ -854,6 +855,21 @@ export const AppProvider = ({ children }) => {
     showToast(`Exported monthly sales report for ${targetMonth}`);
   };
 
+  // Export Monthly Report Excel (.xlsx) with Item-Wise Daily Sales
+  const exportMonthlyReportExcel = (targetMonth) => {
+    try {
+      const result = exportMonthlyReportExcelHelper(targetMonth, zReports, shopProfile);
+      if (!result.success) {
+        showToast(result.message || `No sales data for ${targetMonth} to export`, 'error');
+        return;
+      }
+      showToast(`Exported monthly Excel report for ${targetMonth}`);
+    } catch (err) {
+      console.error('Excel export failed:', err);
+      showToast('Failed to export Excel report: ' + err.message, 'error');
+    }
+  };
+
   const resetToDemoData = () => {
     setProducts(FALLBACK_PRODUCTS);
     setZReports(FALLBACK_Z_REPORTS);
@@ -890,6 +906,7 @@ export const AppProvider = ({ children }) => {
         trashReports,
         restoreZReport,
         exportMonthlyReportCSV,
+        exportMonthlyReportExcel,
         resetToDemoData
       }}
     >

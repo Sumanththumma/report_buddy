@@ -19,7 +19,8 @@ import {
   CheckCircle2,
   ArrowUpRight,
   ChevronRight,
-  Building2
+  Building2,
+  FileSpreadsheet
 } from 'lucide-react';
 import { GSTFilingView } from './GSTFilingView';
 
@@ -28,6 +29,7 @@ export const MonthlyAnalyticsTab = () => {
     zReports, 
     shopProfile, 
     exportMonthlyReportCSV, 
+    exportMonthlyReportExcel,
     setSelectedJournalDate, 
     setActiveTab,
     selectedAnalyticsMonth,
@@ -242,9 +244,18 @@ export const MonthlyAnalyticsTab = () => {
             <button
               onClick={() => exportMonthlyReportCSV(activeMonth)}
               className="py-1.5 px-3 rounded-full bg-gradient-to-r from-rust-700 to-copper-600 text-white font-display font-semibold text-[11px] flex items-center gap-1.5 transition-all shadow-spray-rust hover:opacity-95 active:scale-95"
+              title="Download CSV report"
             >
               <Download className="w-3 h-3" />
               CSV
+            </button>
+            <button
+              onClick={() => exportMonthlyReportExcel(activeMonth)}
+              className="py-1.5 px-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-[11px] flex items-center gap-1.5 transition-all shadow-sm hover:opacity-95 active:scale-95"
+              title="Download Excel Workbook (.xlsx) with daily item quantities and revenue"
+            >
+              <FileSpreadsheet className="w-3 h-3" />
+              Excel
             </button>
             <button
               onClick={() => window.print()}
