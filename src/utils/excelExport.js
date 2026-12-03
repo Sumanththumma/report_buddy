@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
  * @param {Array<Array<any>>} aoa - Array of row arrays
  * @returns {Array<{ wch: number }>} Array of column width definitions for SheetJS
  */
-const autoFitColumns = (aoa) => {
+export const autoFitColumns = (aoa) => {
   const colWidths = [];
   aoa.forEach(row => {
     if (!Array.isArray(row)) return;

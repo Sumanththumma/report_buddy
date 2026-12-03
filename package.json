@@ -13,7 +13,7 @@
     "server": "node server/index.js",
     "start": "node server/index.js",
     "migrate:supabase": "node scripts/migrateToSupabase.js",
-    "test": "node scripts/test-excel-export.mjs"
+    "test": "node scripts/test-excel-export.mjs && node scripts/test-quarterly-report.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

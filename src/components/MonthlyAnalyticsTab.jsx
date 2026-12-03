@@ -20,9 +20,12 @@ import {
   ArrowUpRight,
   ChevronRight,
   Building2,
-  FileSpreadsheet
+  FileSpreadsheet,
+  CalendarRange
 } from 'lucide-react';
 import { GSTFilingView } from './GSTFilingView';
+import { QuarterlyReportView } from './QuarterlyReportView';
+import { getAvailableQuarters, getQuarterFromMonth } from '../utils/quarterlyReport';
 
 export const MonthlyAnalyticsTab = () => {
   const { 
@@ -30,6 +33,8 @@ export const MonthlyAnalyticsTab = () => {
     shopProfile, 
     exportMonthlyReportCSV, 
     exportMonthlyReportExcel,
+    exportQuarterlyReportCSV,
+    exportQuarterlyReportExcel,
     setSelectedJournalDate, 
     setActiveTab,
     selectedAnalyticsMonth,
@@ -46,7 +51,8 @@ export const MonthlyAnalyticsTab = () => {
   const [rankingMode, setRankingMode] = useState('quantity'); // 'quantity' or 'revenue'
   const [chartMode, setChartMode] = useState('trajectory'); // 'trajectory' or 'bars'
   const [hoveredPoint, setHoveredPoint] = useState(null);
-  const [analyticsSubTab, setAnalyticsSubTab] = useState('sales'); // 'sales' | 'gst'
+  const [analyticsSubTab, setAnalyticsSubTab] = useState('sales'); // 'sales' | 'gst' | 'quarterly'
+  const [selectedQuarterKey, setSelectedQuarterKey] = useState('');
 
   const handleUpdateProductHsn = async (productName, newHsn, newTaxRate) => {
     try {
@@ -84,6 +90,14 @@ export const MonthlyAnalyticsTab = () => {
   const activeMonth = (selectedAnalyticsMonth && availableMonths.includes(selectedAnalyticsMonth))
     ? selectedAnalyticsMonth
     : (availableMonths[0] || new Date().toISOString().substring(0, 7));
+
+  // Available quarters containing data
+  const availableQuarters = getAvailableQuarters(zReports);
+  const activeMonthQuarterKey = getQuarterFromMonth(activeMonth).key;
+  const activeQuarter =
+    availableQuarters.find(q => q.key === selectedQuarterKey) ||
+    availableQuarters.find(q => q.key === activeMonthQuarterKey) ||
+    availableQuarters[0];
 
   // Filter reports belonging to the selected month, sorted chronologically
   const monthReports = zReports.filter(r => r.date.startsWith(activeMonth));
@@ -225,34 +239,46 @@ export const MonthlyAnalyticsTab = () => {
 
   return (
     <div className="space-y-4 pb-24 animate-fade-in">
-      {/* Month Selector & Action Bar */}
+      {/* Period Selector & Action Bar */}
       <div className="bg-white dark:bg-zinc-900 rounded-3xl p-4 border border-neutral-200/80 dark:border-zinc-800/80 shadow-2xs space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <div className="flex items-center gap-1.5">
               <span className="text-[10px] font-display font-semibold uppercase tracking-wider text-rust-700 dark:text-rust-400">
-                Performance Intelligence
+                {analyticsSubTab === 'quarterly' ? 'Quarterly Performance' : 'Performance Intelligence'}
               </span>
               <span className="w-1.5 h-1.5 rounded-full bg-rust-500 animate-pulse" />
             </div>
             <h2 className="font-display text-base font-extrabold text-neutral-900 dark:text-neutral-100 mt-0.5">
-              {formattedMonthName}
+              {analyticsSubTab === 'quarterly' ? activeQuarter.label : formattedMonthName}
             </h2>
           </div>
 
           <div className="flex items-center space-x-1.5">
             <button
-              onClick={() => exportMonthlyReportCSV(activeMonth)}
+              onClick={() =>
+                analyticsSubTab === 'quarterly'
+                  ? exportQuarterlyReportCSV(activeQuarter)
+                  : exportMonthlyReportCSV(activeMonth)
+              }
               className="py-1.5 px-3 rounded-full bg-gradient-to-r from-rust-700 to-copper-600 text-white font-display font-semibold text-[11px] flex items-center gap-1.5 transition-all shadow-spray-rust hover:opacity-95 active:scale-95"
-              title="Download CSV report"
+              title={analyticsSubTab === 'quarterly' ? 'Download Quarterly B2C CSV' : 'Download CSV report'}
             >
               <Download className="w-3 h-3" />
               CSV
             </button>
             <button
-              onClick={() => exportMonthlyReportExcel(activeMonth)}
+              onClick={() =>
+                analyticsSubTab === 'quarterly'
+                  ? exportQuarterlyReportExcel(activeQuarter)
+                  : exportMonthlyReportExcel(activeMonth)
+              }
               className="py-1.5 px-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-display font-semibold text-[11px] flex items-center gap-1.5 transition-all shadow-sm hover:opacity-95 active:scale-95"
-              title="Download Excel Workbook (.xlsx) with daily item quantities and revenue"
+              title={
+                analyticsSubTab === 'quarterly'
+                  ? 'Download Quarterly Excel Workbook (.xlsx)'
+                  : 'Download Excel Workbook (.xlsx) with daily item quantities and revenue'
+              }
             >
               <FileSpreadsheet className="w-3 h-3" />
               Excel
@@ -267,58 +293,100 @@ export const MonthlyAnalyticsTab = () => {
           </div>
         </div>
 
-        {/* Month Selector Dropdown */}
+        {/* Period Selector Dropdown (Month or Quarter) */}
         <div className="flex items-center space-x-2 pt-2 border-t border-neutral-100 dark:border-zinc-800/80 text-xs">
-          <Calendar className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400 shrink-0" />
-          <span className="text-neutral-500 dark:text-zinc-400 font-medium shrink-0">Viewing:</span>
-          <select
-            value={activeMonth}
-            onChange={(e) => setSelectedAnalyticsMonth(e.target.value)}
-            className="flex-1 text-xs font-display font-semibold bg-neutral-50 dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1 text-neutral-900 dark:text-zinc-100 outline-none cursor-pointer"
-          >
-            {availableMonths.map(m => {
-              const [y, mth] = m.split('-');
-              const d = new Date(parseInt(y), parseInt(mth) - 1, 1);
-              return (
-                <option key={m} value={m}>
-                  {d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })} ({zReports.filter(r => r.date.startsWith(m)).length} reports)
-                </option>
-              );
-            })}
-          </select>
+          {analyticsSubTab === 'quarterly' ? (
+            <>
+              <CalendarRange className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400 shrink-0" />
+              <span className="text-neutral-500 dark:text-zinc-400 font-medium shrink-0">Quarter:</span>
+              <select
+                value={activeQuarter.key}
+                onChange={(e) => setSelectedQuarterKey(e.target.value)}
+                className="flex-1 text-xs font-display font-semibold bg-neutral-50 dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1 text-neutral-900 dark:text-zinc-100 outline-none cursor-pointer"
+              >
+                {availableQuarters.map(q => (
+                  <option key={q.key} value={q.key}>
+                    {q.label} — {q.fyLabel} ({q.reportCount} {q.reportCount === 1 ? 'report' : 'reports'})
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : (
+            <>
+              <Calendar className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400 shrink-0" />
+              <span className="text-neutral-500 dark:text-zinc-400 font-medium shrink-0">Viewing:</span>
+              <select
+                value={activeMonth}
+                onChange={(e) => setSelectedAnalyticsMonth(e.target.value)}
+                className="flex-1 text-xs font-display font-semibold bg-neutral-50 dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1 text-neutral-900 dark:text-zinc-100 outline-none cursor-pointer"
+              >
+                {availableMonths.map(m => {
+                  const [y, mth] = m.split('-');
+                  const d = new Date(parseInt(y), parseInt(mth) - 1, 1);
+                  return (
+                    <option key={m} value={m}>
+                      {d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })} ({zReports.filter(r => r.date.startsWith(m)).length} reports)
+                    </option>
+                  );
+                })}
+              </select>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Segmented Sub-Tab Switcher: Sales Analytics vs GST & CA Filing */}
-      <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-neutral-100 dark:bg-zinc-800/80 border border-neutral-200/80 dark:border-zinc-700/80">
+      {/* Segmented Sub-Tab Switcher: Sales Intelligence | GST & CA | Quarterly */}
+      <div className="flex items-center gap-1 p-1 rounded-2xl bg-neutral-100 dark:bg-zinc-800/80 border border-neutral-200/80 dark:border-zinc-700/80">
         <button
           type="button"
           onClick={() => setAnalyticsSubTab('sales')}
-          className={`flex-1 py-2 px-3 rounded-xl font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
+          className={`flex-1 py-2 px-2 sm:px-3 rounded-xl font-display font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
             analyticsSubTab === 'sales'
               ? 'bg-white dark:bg-zinc-900 text-neutral-900 dark:text-neutral-100 shadow-2xs'
               : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-zinc-200'
           }`}
         >
-          <BarChart3 className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400" />
-          Sales Intelligence
+          <BarChart3 className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400 shrink-0" />
+          <span>Sales Intel</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAnalyticsSubTab('gst')}
-          className={`flex-1 py-2 px-3 rounded-xl font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
+          className={`flex-1 py-2 px-2 sm:px-3 rounded-xl font-display font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
             analyticsSubTab === 'gst'
               ? 'bg-white dark:bg-zinc-900 text-neutral-900 dark:text-neutral-100 shadow-2xs'
               : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-zinc-200'
           }`}
         >
-          <Building2 className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400" />
-          GST & CA Filing
+          <Building2 className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400 shrink-0" />
+          <span>GST & CA</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setAnalyticsSubTab('quarterly')}
+          className={`flex-1 py-2 px-2 sm:px-3 rounded-xl font-display font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+            analyticsSubTab === 'quarterly'
+              ? 'bg-white dark:bg-zinc-900 text-neutral-900 dark:text-neutral-100 shadow-2xs'
+              : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-zinc-200'
+          }`}
+        >
+          <CalendarRange className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400 shrink-0" />
+          <span>Quarterly</span>
         </button>
       </div>
 
-      {analyticsSubTab === 'gst' ? (
+      {analyticsSubTab === 'quarterly' ? (
+        <QuarterlyReportView
+          quarterInfo={activeQuarter}
+          zReports={zReports}
+          products={products}
+          shopProfile={shopProfile}
+          onDownloadCSV={() => exportQuarterlyReportCSV(activeQuarter)}
+          onDownloadExcel={() => exportQuarterlyReportExcel(activeQuarter)}
+        />
+      ) : analyticsSubTab === 'gst' ? (
         <GSTFilingView
           monthReports={monthReports}
           selectedMonth={activeMonth}

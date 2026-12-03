@@ -3,6 +3,10 @@ import { useAuth } from './AuthContext';
 import { productsApi, zReportsApi, backupApi } from '../services/api';
 import { cleanProductName } from '../utils/productMatcher';
 import { exportMonthlyReportExcel as exportMonthlyReportExcelHelper } from '../utils/excelExport';
+import {
+  exportQuarterlyReportCSV as exportQuarterlyReportCSVHelper,
+  exportQuarterlyReportExcel as exportQuarterlyReportExcelHelper
+} from '../utils/quarterlyReport';
 
 const AppContext = createContext();
 
@@ -870,6 +874,36 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  // Export Quarterly B2C Report CSV
+  const exportQuarterlyReportCSV = (quarterInfo) => {
+    try {
+      const result = exportQuarterlyReportCSVHelper(quarterInfo, zReports, products, shopProfile);
+      if (!result.success) {
+        showToast(result.message || `No sales data for ${quarterInfo?.label || 'quarter'} to export`, 'error');
+        return;
+      }
+      showToast(`Exported quarterly CSV report for ${quarterInfo.label}`);
+    } catch (err) {
+      console.error('Quarterly CSV export failed:', err);
+      showToast('Failed to export quarterly CSV: ' + err.message, 'error');
+    }
+  };
+
+  // Export Quarterly B2C Report Excel (.xlsx)
+  const exportQuarterlyReportExcel = (quarterInfo) => {
+    try {
+      const result = exportQuarterlyReportExcelHelper(quarterInfo, zReports, products, shopProfile);
+      if (!result.success) {
+        showToast(result.message || `No sales data for ${quarterInfo?.label || 'quarter'} to export`, 'error');
+        return;
+      }
+      showToast(`Exported quarterly Excel report for ${quarterInfo.label}`);
+    } catch (err) {
+      console.error('Quarterly Excel export failed:', err);
+      showToast('Failed to export quarterly Excel: ' + err.message, 'error');
+    }
+  };
+
   const resetToDemoData = () => {
     setProducts(FALLBACK_PRODUCTS);
     setZReports(FALLBACK_Z_REPORTS);
@@ -907,6 +941,8 @@ export const AppProvider = ({ children }) => {
         restoreZReport,
         exportMonthlyReportCSV,
         exportMonthlyReportExcel,
+        exportQuarterlyReportCSV,
+        exportQuarterlyReportExcel,
         resetToDemoData
       }}
     >
