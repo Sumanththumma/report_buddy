@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { ModalPortal } from './ModalPortal';
 import { 
   Calendar, 
   ChevronLeft, 
@@ -309,9 +310,13 @@ export const DailyJournalTab = () => {
           </div>
 
           {/* Custom 2-Step Confirmation Modal for Permanent Delete */}
-          {isDeleteModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
-              <div className="bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-scale-up">
+          <ModalPortal
+            isOpen={isDeleteModalOpen}
+            onClose={() => setIsDeleteModalOpen(false)}
+            backdropClassName="bg-black/60 backdrop-blur-sm"
+            closeOnBackdropClick
+          >
+            <div className="bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-scale-up">
                 {/* Icon & Title */}
                 <div className="flex items-start gap-3">
                   <div className="w-10 h-10 rounded-2xl bg-red-100 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
@@ -376,8 +381,7 @@ export const DailyJournalTab = () => {
                   </button>
                 </div>
               </div>
-            </div>
-          )}
+          </ModalPortal>
         </div>
       ) : (
         /* Empty State */

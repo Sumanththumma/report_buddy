@@ -15,7 +15,8 @@ import {
   CalendarDays,
   Camera,
   BarChart3,
-  Package
+  Package,
+  FileText
 } from 'lucide-react';
 
 export const Header = ({ onOpenSettings, onOpenAuth, onOpenPersonalization }) => {
@@ -30,6 +31,7 @@ export const Header = ({ onOpenSettings, onOpenAuth, onOpenPersonalization }) =>
     { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
     { id: 'daily_journal', label: 'Journal', icon: CalendarDays },
     { id: 'ai_scan', label: 'Scan Z-Report', icon: Camera },
+    { id: 'b2b_invoices', label: 'B2B Invoices', icon: FileText },
     { id: 'monthly_analytics', label: 'Analytics & GST', icon: BarChart3 },
     { id: 'products', label: 'Catalog', icon: Package },
   ];

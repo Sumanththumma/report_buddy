@@ -104,6 +104,41 @@ export const zReportsApi = {
   })
 };
 
+// B2B Buyers & GST Tax Invoices Endpoints
+export const b2bCustomersApi = {
+  getAll: () => request('/b2b-customers'),
+  add: (customer) => request('/b2b-customers', {
+    method: 'POST',
+    body: JSON.stringify(customer)
+  }),
+  update: (id, customer) => request(`/b2b-customers/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(customer)
+  }),
+  delete: (id) => request(`/b2b-customers/${id}`, {
+    method: 'DELETE'
+  })
+};
+
+export const b2bInvoicesApi = {
+  getAll: (month) => request(`/b2b-invoices${month ? `?month=${month}` : ''}`),
+  getById: (id) => request(`/b2b-invoices/${id}`),
+  save: (invoice) => request('/b2b-invoices', {
+    method: 'POST',
+    body: JSON.stringify(invoice)
+  }),
+  recordPayment: (id, payload) => request(`/b2b-invoices/${id}/payment`, {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  }),
+  cancel: (id) => request(`/b2b-invoices/${id}/cancel`, {
+    method: 'POST'
+  }),
+  delete: (id) => request(`/b2b-invoices/${id}`, {
+    method: 'DELETE'
+  })
+};
+
 // Backup, Export, Import & Server Persistence Endpoints
 export const backupApi = {
   exportData: () => request('/backup/export'),

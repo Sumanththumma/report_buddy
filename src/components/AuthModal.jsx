@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
+import { ModalPortal } from './ModalPortal';
 import { THEME_PALETTES, STORE_ICONS } from '../context/ThemeContext';
 import { 
   Store, 
@@ -100,20 +101,13 @@ export const AuthModal = ({ isOpen, onClose, initialMode = 'login' }) => {
   ];
 
   return (
-    <AnimatePresence>
+    <ModalPortal isOpen={isOpen} onClose={onClose} closeOnBackdropClick>
       <motion.div 
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 z-50"
+        initial={{ opacity: 0, scale: 0.95, y: 15 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', damping: 25, stiffness: 300 }}
+        className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 max-h-[92vh] overflow-y-auto"
       >
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95, y: 15 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 15 }}
-          transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-          className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 max-h-[92vh] overflow-y-auto"
-        >
           {/* Header */}
           <div className="flex items-center justify-between pb-1">
             <div className="flex items-center space-x-2.5">
@@ -484,7 +478,6 @@ export const AuthModal = ({ isOpen, onClose, initialMode = 'login' }) => {
             <span>Bcrypt auth & isolated multi-tenant SQL database</span>
           </div>
         </motion.div>
-      </motion.div>
-    </AnimatePresence>
+    </ModalPortal>
   );
 };

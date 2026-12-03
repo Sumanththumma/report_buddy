@@ -13,12 +13,14 @@ import {
   Clock, 
   ChevronRight,
   ArrowUpRight,
-  Sparkles
+  Sparkles,
+  FileText
 } from 'lucide-react';
 
 export const DashboardTab = ({ onOpenPersonalization }) => {
   const { 
     zReports, 
+    b2bInvoices,
     products, 
     shopProfile, 
     setActiveTab, 
@@ -188,6 +190,26 @@ export const DashboardTab = ({ onOpenPersonalization }) => {
           <span className="text-[10px] text-neutral-600 dark:text-zinc-400">
             Analytics & Tax
           </span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('b2b_invoices')}
+          className="col-span-2 p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-neutral-200/80 dark:border-zinc-800/80 hover:border-rust-500/40 dark:hover:border-rust-500/40 transition-all text-left shadow-2xs group flex items-center justify-between"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-rust-50 dark:bg-rust-950/60 border border-rust-200 dark:border-rust-800/60 text-rust-600 dark:text-rust-400 flex items-center justify-center shrink-0">
+              <FileText className="w-4 h-4" />
+            </div>
+            <div>
+              <span className="block font-display font-bold text-xs text-neutral-900 dark:text-neutral-100">
+                B2B GST Tax Invoices
+              </span>
+              <span className="text-[10px] text-neutral-600 dark:text-zinc-400">
+                {(b2bInvoices || []).length} invoice{(b2bInvoices || []).length === 1 ? '' : 's'} • Create, Print/PDF &amp; Sync GSTR-1 Table 4
+              </span>
+            </div>
+          </div>
+          <ArrowUpRight className="w-4 h-4 text-neutral-400 group-hover:text-rust-600 dark:group-hover:text-rust-400 transition-colors shrink-0" />
         </button>
       </div>
 

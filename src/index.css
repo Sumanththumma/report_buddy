@@ -112,3 +112,26 @@ button, a {
 button:active, a:active {
   transform: scale(0.975);
 }
+
+/* Dedicated A4 print isolation when printing a B2B Tax Invoice */
+@media print {
+  body.printing-b2b-invoice * {
+    visibility: hidden;
+  }
+  body.printing-b2b-invoice #b2b-invoice-print-sheet,
+  body.printing-b2b-invoice #b2b-invoice-print-sheet * {
+    visibility: visible;
+  }
+  body.printing-b2b-invoice #b2b-invoice-print-sheet {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 12mm;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+}

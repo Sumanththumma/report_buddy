@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { ModalPortal } from './ModalPortal';
 import { 
   Plus, 
   Search, 
@@ -451,9 +452,12 @@ export const ProductsTab = () => {
       </div>
 
       {/* Add / Edit Product Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 animate-in fade-in zoom-in-95 duration-150 max-h-[90vh] overflow-y-auto">
+      <ModalPortal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        closeOnBackdropClick
+      >
+        <div className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 animate-scale-up max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-zinc-800">
               <h3 className="font-display font-bold text-sm text-neutral-900 dark:text-neutral-100 flex items-center gap-1.5">
                 <Package className="w-4 h-4 text-neutral-700 dark:text-zinc-300" />
@@ -632,12 +636,16 @@ export const ProductsTab = () => {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* Custom 2-Step Confirmation Modal for Product Delete */}
-      {productToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+      <ModalPortal
+        isOpen={Boolean(productToDelete)}
+        onClose={() => setProductToDelete(null)}
+        backdropClassName="bg-black/60 backdrop-blur-sm"
+        closeOnBackdropClick
+      >
+        {productToDelete && (
           <div className="bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-scale-up">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-red-100 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
@@ -700,12 +708,17 @@ export const ProductsTab = () => {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* Dedicated Merge Products & Sales Data Modal */}
-      {mergeState && mergeState.sourceProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+      <ModalPortal
+        isOpen={Boolean(mergeState && mergeState.sourceProduct)}
+        onClose={() => setMergeState(null)}
+        backdropClassName="bg-black/60 backdrop-blur-sm"
+        closeOnBackdropClick
+      >
+        {mergeState && mergeState.sourceProduct && (
           <div className="bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 rounded-3xl max-w-lg w-full p-5 shadow-2xl space-y-4 animate-scale-up max-h-[90vh] overflow-y-auto">
             {/* Header */}
             <div className="flex items-start justify-between gap-3">
@@ -961,8 +974,8 @@ export const ProductsTab = () => {
               </>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
     </div>
   );
 };

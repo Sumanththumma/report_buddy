@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { AppProvider, useApp } from './context/AppContext';
@@ -11,6 +12,7 @@ import { DailyJournalTab } from './components/DailyJournalTab';
 import { AIScanTab } from './components/AIScanTab';
 import { MonthlyAnalyticsTab } from './components/MonthlyAnalyticsTab';
 import { ProductsTab } from './components/ProductsTab';
+import { B2BInvoicesTab } from './components/B2BInvoicesTab';
 import { SettingsModal } from './components/SettingsModal';
 import { AuthModal } from './components/AuthModal';
 import { PersonalizationModal } from './components/PersonalizationModal';
@@ -34,6 +36,8 @@ const MainContent = () => {
         return <DailyJournalTab />;
       case 'ai_scan':
         return <AIScanTab onOpenSettings={() => setIsSettingsOpen(true)} />;
+      case 'b2b_invoices':
+        return <B2BInvoicesTab />;
       case 'monthly_analytics':
         return <MonthlyAnalyticsTab />;
       case 'products':
@@ -43,12 +47,12 @@ const MainContent = () => {
     }
   };
 
-  // Toast Component
+  // Toast Component (portaled above modals at z-[70])
   const renderToast = () => (
-    toastMessage && (
+    toastMessage && typeof document !== 'undefined' && createPortal(
       <aside 
         aria-label="Notification"
-        className="fixed top-14 left-1/2 -translate-x-1/2 max-w-[340px] w-full px-4 z-50 pointer-events-none animate-in fade-in slide-in-from-top-3 duration-200"
+        className="fixed top-14 left-1/2 -translate-x-1/2 max-w-[340px] w-full px-4 z-[70] pointer-events-none animate-fade-in"
       >
         <div className={`p-3 rounded-2xl shadow-xl flex items-center space-x-2.5 text-xs font-semibold ${
           toastMessage.type === 'error'
@@ -62,7 +66,8 @@ const MainContent = () => {
           )}
           <span className="flex-1 leading-snug">{toastMessage.text}</span>
         </div>
-      </aside>
+      </aside>,
+      document.body
     )
   );
 

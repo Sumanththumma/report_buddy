@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { ModalPortal } from './ModalPortal';
 import { useApp } from '../context/AppContext';
 import { useTheme, THEME_PALETTES, STORE_ICONS } from '../context/ThemeContext';
 import { 
@@ -64,8 +65,8 @@ export const PersonalizationModal = ({ isOpen, onClose }) => {
   ];
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in">
-      <div className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 animate-in fade-in zoom-in-95 duration-150 max-h-[92vh] overflow-y-auto text-xs">
+    <ModalPortal isOpen={isOpen} onClose={onClose} closeOnBackdropClick>
+      <div className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 animate-scale-up max-h-[92vh] overflow-y-auto text-xs">
         {/* Header */}
         <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-zinc-800">
           <div className="flex items-center space-x-2">
@@ -249,6 +250,6 @@ export const PersonalizationModal = ({ isOpen, onClose }) => {
           </div>
         </form>
       </div>
-    </div>
+    </ModalPortal>
   );
 };

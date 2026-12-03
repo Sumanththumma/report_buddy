@@ -1,5 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { ModalPortal } from './ModalPortal';
 import { 
   X, 
   Key, 
@@ -45,6 +46,13 @@ export const SettingsModal = ({ isOpen, onClose }) => {
   // Key testing state
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setProfileForm({ ...shopProfile });
+      setTempApiKey(geminiApiKey);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -123,8 +131,8 @@ export const SettingsModal = ({ isOpen, onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in">
-      <div className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 animate-in fade-in zoom-in-95 duration-150 max-h-[92vh] overflow-y-auto">
+    <ModalPortal isOpen={isOpen} onClose={onClose} closeOnBackdropClick>
+      <div className="bg-white dark:bg-zinc-900 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-neutral-200/80 dark:border-zinc-800/80 animate-scale-up max-h-[92vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-zinc-800">
           <div className="flex items-center space-x-2">
@@ -302,6 +310,90 @@ export const SettingsModal = ({ isOpen, onClose }) => {
               className="w-full bg-neutral-50 dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-3 py-2 text-neutral-900 dark:text-zinc-100 outline-none"
             />
           </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+                Phone Number
+              </label>
+              <input
+                type="text"
+                value={profileForm.phone || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                placeholder="+91 98765 43210"
+                className="w-full bg-neutral-50 dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-2 text-neutral-900 dark:text-zinc-100 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+                Invoice Prefix
+              </label>
+              <input
+                type="text"
+                value={profileForm.invoicePrefix || 'INV'}
+                onChange={(e) => setProfileForm({ ...profileForm, invoicePrefix: e.target.value })}
+                placeholder="INV"
+                className="w-full bg-neutral-50 dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-2 text-neutral-900 dark:text-zinc-100 font-mono uppercase outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* B2B Invoice Bank & Payment Details */}
+        <div className="bg-neutral-50 dark:bg-zinc-850/60 rounded-2xl p-3.5 border border-neutral-200/80 dark:border-zinc-800 space-y-2.5 text-xs">
+          <span className="block text-[10px] font-display font-bold text-neutral-500 dark:text-zinc-400 uppercase tracking-wider">
+            B2B Invoice Bank &amp; Terms
+          </span>
+
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={profileForm.bankName || ''}
+              onChange={(e) => setProfileForm({ ...profileForm, bankName: e.target.value })}
+              placeholder="Bank Name"
+              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
+            />
+            <input
+              type="text"
+              value={profileForm.bankBranch || ''}
+              onChange={(e) => setProfileForm({ ...profileForm, bankBranch: e.target.value })}
+              placeholder="Branch"
+              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={profileForm.bankAccountNo || ''}
+              onChange={(e) => setProfileForm({ ...profileForm, bankAccountNo: e.target.value })}
+              placeholder="Account Number"
+              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono text-neutral-900 dark:text-zinc-100 outline-none"
+            />
+            <input
+              type="text"
+              value={profileForm.bankIfsc || ''}
+              onChange={(e) => setProfileForm({ ...profileForm, bankIfsc: e.target.value.toUpperCase() })}
+              placeholder="IFSC Code"
+              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono uppercase text-neutral-900 dark:text-zinc-100 outline-none"
+            />
+          </div>
+
+          <input
+            type="text"
+            value={profileForm.upiId || ''}
+            onChange={(e) => setProfileForm({ ...profileForm, upiId: e.target.value })}
+            placeholder="Merchant UPI ID (e.g. shop@okicici)"
+            className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono text-neutral-900 dark:text-zinc-100 outline-none"
+          />
+
+          <textarea
+            rows={2}
+            value={profileForm.invoiceTerms || ''}
+            onChange={(e) => setProfileForm({ ...profileForm, invoiceTerms: e.target.value })}
+            placeholder="Default B2B invoice terms & conditions..."
+            className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
+          />
         </div>
 
         {/* Database Persistence & Portable Backups */}
@@ -379,6 +471,6 @@ export const SettingsModal = ({ isOpen, onClose }) => {
           </button>
         </div>
       </div>
-    </div>
+    </ModalPortal>
   );
 };

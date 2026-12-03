@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
-import { productsApi, zReportsApi, backupApi } from '../services/api';
+import { productsApi, zReportsApi, backupApi, b2bCustomersApi, b2bInvoicesApi } from '../services/api';
 import { cleanProductName } from '../utils/productMatcher';
 import { exportMonthlyReportExcel as exportMonthlyReportExcelHelper } from '../utils/excelExport';
 import {
@@ -114,6 +114,26 @@ export const AppProvider = ({ children }) => {
     }
   });
 
+  const [b2bCustomers, setB2BCustomers] = useState(() => {
+    try {
+      const key = getUserCacheKey('retail_b2b_customers', user);
+      const saved = localStorage.getItem(key);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [b2bInvoices, setB2BInvoices] = useState(() => {
+    try {
+      const key = getUserCacheKey('retail_b2b_invoices', user);
+      const saved = localStorage.getItem(key);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [geminiApiKey, setGeminiApiKey] = useState(() => {
     return user?.gemini_api_key || localStorage.getItem('gemini_free_api_key') || '';
   });
@@ -145,9 +165,18 @@ export const AppProvider = ({ children }) => {
     gstin: user?.gstin || '29ABCDE1234F1Z5',
     currency: user?.currency || '₹',
     email: user?.email || 'owner@retailstore.com',
+    phone: user?.phone || '',
+    address: user?.address || '',
     role: user?.role || 'owner',
     storeCategory: user?.store_category || 'General Retail',
-    tagline: user?.tagline || 'Your neighborhood retail shop'
+    tagline: user?.tagline || 'Your neighborhood retail shop',
+    bankName: user?.bank_name || '',
+    bankAccountNo: user?.bank_account_no || '',
+    bankIfsc: user?.bank_ifsc || '',
+    bankBranch: user?.bank_branch || '',
+    upiId: user?.upi_id || '',
+    invoiceTerms: user?.invoice_terms || 'Goods once sold will not be taken back or exchanged. Subject to local jurisdiction.',
+    invoicePrefix: user?.invoice_prefix || 'INV'
   };
 
   // Switch or clear caches when authenticated user changes
@@ -156,6 +185,8 @@ export const AppProvider = ({ children }) => {
       setProducts([]);
       setZReports([]);
       setTrashReports([]);
+      setB2BCustomers([]);
+      setB2BInvoices([]);
       return;
     }
     try {
@@ -170,6 +201,14 @@ export const AppProvider = ({ children }) => {
       const tKey = getUserCacheKey('retail_z_trash', user);
       const savedT = localStorage.getItem(tKey);
       if (savedT) setTrashReports(JSON.parse(savedT));
+
+      const cKey = getUserCacheKey('retail_b2b_customers', user);
+      const savedC = localStorage.getItem(cKey);
+      if (savedC) setB2BCustomers(JSON.parse(savedC));
+
+      const iKey = getUserCacheKey('retail_b2b_invoices', user);
+      const savedI = localStorage.getItem(iKey);
+      if (savedI) setB2BInvoices(JSON.parse(savedI));
     } catch {}
   }, [user?.id, isAuthenticated]);
 
@@ -200,6 +239,20 @@ export const AppProvider = ({ children }) => {
           localStorage.setItem(getUserCacheKey('retail_z_reports', user), JSON.stringify(cleanReports));
         }
 
+        // Fetch B2B customers & B2B invoices
+        const [custRes, invRes] = await Promise.all([
+          b2bCustomersApi.getAll().catch(() => ({ customers: null })),
+          b2bInvoicesApi.getAll().catch(() => ({ invoices: null }))
+        ]);
+        if (Array.isArray(custRes.customers)) {
+          setB2BCustomers(custRes.customers);
+          localStorage.setItem(getUserCacheKey('retail_b2b_customers', user), JSON.stringify(custRes.customers));
+        }
+        if (Array.isArray(invRes.invoices)) {
+          setB2BInvoices(invRes.invoices);
+          localStorage.setItem(getUserCacheKey('retail_b2b_invoices', user), JSON.stringify(invRes.invoices));
+        }
+
         // Check persistence health status
         const statusRes = await backupApi.getStatus().catch(() => ({}));
         setDbStatus({
@@ -208,6 +261,7 @@ export const AppProvider = ({ children }) => {
           persistent: true,
           totalProducts: prodRes.products?.length || statusRes.totalProducts || 0,
           totalZReports: zRes.zReports?.length || statusRes.totalZReports || 0,
+          totalB2BInvoices: invRes.invoices?.length || statusRes.totalB2BInvoices || 0,
           lastSynced: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         });
       } catch (err) {
@@ -241,6 +295,18 @@ export const AppProvider = ({ children }) => {
       localStorage.setItem(getUserCacheKey('retail_z_trash', user), JSON.stringify(trashReports));
     }
   }, [trashReports, user?.id]);
+
+  useEffect(() => {
+    if (user?.id) {
+      localStorage.setItem(getUserCacheKey('retail_b2b_customers', user), JSON.stringify(b2bCustomers));
+    }
+  }, [b2bCustomers, user?.id]);
+
+  useEffect(() => {
+    if (user?.id) {
+      localStorage.setItem(getUserCacheKey('retail_b2b_invoices', user), JSON.stringify(b2bInvoices));
+    }
+  }, [b2bInvoices, user?.id]);
 
   useEffect(() => {
     localStorage.setItem('gemini_free_api_key', geminiApiKey);
@@ -740,6 +806,156 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  // B2B Buyers (Parties) Actions
+  const addB2BCustomer = async (customerData) => {
+    const localCust = {
+      ...customerData,
+      id: customerData.id || `b2bc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      gstin: (customerData.gstin || '').trim().toUpperCase(),
+      updatedAt: new Date().toISOString()
+    };
+    if (isAuthenticated) {
+      try {
+        const res = await b2bCustomersApi.add(localCust);
+        if (res.customer) {
+          setB2BCustomers(prev => [...prev, res.customer].sort((a, b) => a.businessName.localeCompare(b.businessName)));
+          showToast(`Saved buyer "${res.customer.businessName}"`);
+          return res.customer;
+        }
+      } catch (err) {
+        showToast('Failed to save buyer: ' + err.message, 'error');
+        throw err;
+      }
+    }
+    setB2BCustomers(prev => [...prev, localCust]);
+    showToast(`Saved buyer "${localCust.businessName}"`);
+    return localCust;
+  };
+
+  const updateB2BCustomer = async (id, updates) => {
+    if (isAuthenticated) {
+      try {
+        const res = await b2bCustomersApi.update(id, updates);
+        if (res.customer) {
+          setB2BCustomers(prev => prev.map(c => (c.id === id ? res.customer : c)));
+          showToast(`Updated buyer "${res.customer.businessName}"`);
+          return res.customer;
+        }
+      } catch (err) {
+        showToast('Failed to update buyer: ' + err.message, 'error');
+        throw err;
+      }
+    }
+    setB2BCustomers(prev => prev.map(c => (c.id === id ? { ...c, ...updates } : c)));
+    return updates;
+  };
+
+  const deleteB2BCustomer = async (id) => {
+    if (isAuthenticated) {
+      try {
+        await b2bCustomersApi.delete(id);
+      } catch (err) {
+        showToast('Failed to delete buyer: ' + err.message, 'error');
+        throw err;
+      }
+    }
+    setB2BCustomers(prev => prev.filter(c => c.id !== id));
+    showToast('Buyer removed');
+  };
+
+  // B2B Invoices Actions
+  const saveB2BInvoice = async (invoicePayload) => {
+    const id = invoicePayload.id || `b2bi-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const payload = { ...invoicePayload, id };
+
+    if (isAuthenticated) {
+      try {
+        const res = await b2bInvoicesApi.save(payload);
+        if (res.invoice) {
+          setB2BInvoices(prev => {
+            const exists = prev.some(i => i.id === res.invoice.id);
+            const next = exists
+              ? prev.map(i => (i.id === res.invoice.id ? res.invoice : i))
+              : [res.invoice, ...prev];
+            return next.sort((a, b) => (b.invoiceDate || '').localeCompare(a.invoiceDate || ''));
+          });
+          if (Array.isArray(res.products)) {
+            setProducts(sanitizeProducts(res.products, user?.email));
+          }
+          showToast(`Invoice ${res.invoice.invoiceNumber} saved (${res.invoice.status})`);
+          return res.invoice;
+        }
+      } catch (err) {
+        showToast(err.message || 'Failed to save invoice', 'error');
+        throw err;
+      }
+    }
+
+    setB2BInvoices(prev => {
+      const exists = prev.some(i => i.id === id);
+      return exists ? prev.map(i => (i.id === id ? payload : i)) : [payload, ...prev];
+    });
+    showToast(`Invoice ${payload.invoiceNumber} saved`);
+    return payload;
+  };
+
+  const recordB2BInvoicePayment = async (id, paymentData) => {
+    if (isAuthenticated) {
+      try {
+        const res = await b2bInvoicesApi.recordPayment(id, paymentData);
+        if (res.invoice) {
+          setB2BInvoices(prev => prev.map(i => (i.id === id ? res.invoice : i)));
+          if (Array.isArray(res.products)) {
+            setProducts(sanitizeProducts(res.products, user?.email));
+          }
+          showToast(`Payment recorded for ${res.invoice.invoiceNumber}`);
+          return res.invoice;
+        }
+      } catch (err) {
+        showToast(err.message || 'Failed to record payment', 'error');
+        throw err;
+      }
+    }
+    return null;
+  };
+
+  const cancelB2BInvoice = async (id) => {
+    if (isAuthenticated) {
+      try {
+        const res = await b2bInvoicesApi.cancel(id);
+        if (res.invoice) {
+          setB2BInvoices(prev => prev.map(i => (i.id === id ? res.invoice : i)));
+          if (Array.isArray(res.products)) {
+            setProducts(sanitizeProducts(res.products, user?.email));
+          }
+          showToast(`Invoice ${res.invoice.invoiceNumber} cancelled & stock restored`);
+          return res.invoice;
+        }
+      } catch (err) {
+        showToast(err.message || 'Failed to cancel invoice', 'error');
+        throw err;
+      }
+    }
+    setB2BInvoices(prev => prev.map(i => (i.id === id ? { ...i, status: 'Cancelled' } : i)));
+    return null;
+  };
+
+  const deleteB2BInvoice = async (id) => {
+    if (isAuthenticated) {
+      try {
+        const res = await b2bInvoicesApi.delete(id);
+        if (Array.isArray(res.products)) {
+          setProducts(sanitizeProducts(res.products, user?.email));
+        }
+      } catch (err) {
+        showToast(err.message || 'Failed to delete invoice', 'error');
+        throw err;
+      }
+    }
+    setB2BInvoices(prev => prev.filter(i => i.id !== id));
+    showToast('Invoice deleted');
+  };
+
   const setShopProfile = async (newProfile) => {
     if (isAuthenticated) {
       try {
@@ -750,6 +966,13 @@ export const AppProvider = ({ children }) => {
           currency: newProfile.currency,
           address: newProfile.address,
           phone: newProfile.phone,
+          bankName: newProfile.bankName,
+          bankAccountNo: newProfile.bankAccountNo,
+          bankIfsc: newProfile.bankIfsc,
+          bankBranch: newProfile.bankBranch,
+          upiId: newProfile.upiId,
+          invoiceTerms: newProfile.invoiceTerms,
+          invoicePrefix: newProfile.invoicePrefix,
           geminiApiKey: geminiApiKey || undefined
         });
       } catch (err) {
@@ -768,11 +991,13 @@ export const AppProvider = ({ children }) => {
         // Build export from local state if offline
         exportObj = {
           app: 'RetailKhata',
-          version: '2.0.0',
+          version: '2.1.0',
           exportedAt: new Date().toISOString(),
           user: { ...shopProfile, geminiApiKey },
           products,
-          zReports
+          zReports,
+          b2bCustomers,
+          b2bInvoices
         };
       }
 
@@ -794,22 +1019,30 @@ export const AppProvider = ({ children }) => {
   // Import and restore from backup JSON
   const importBackupData = async (jsonData) => {
     try {
-      if (!jsonData || (!jsonData.products && !jsonData.zReports)) {
+      if (!jsonData || (!jsonData.products && !jsonData.zReports && !jsonData.b2bInvoices && !jsonData.b2bCustomers)) {
         throw new Error('Invalid RetailKhata backup format');
       }
 
       if (isAuthenticated) {
         const res = await backupApi.importData(jsonData);
-        // Refresh products and z-reports from SQLite
+        // Refresh products, z-reports, and B2B records from database
         const prodRes = await productsApi.getAll();
         if (prodRes.products) setProducts(prodRes.products);
         const zRes = await zReportsApi.getAll();
         if (zRes.zReports) setZReports(zRes.zReports);
+        const [custRes, invRes] = await Promise.all([
+          b2bCustomersApi.getAll().catch(() => ({})),
+          b2bInvoicesApi.getAll().catch(() => ({}))
+        ]);
+        if (Array.isArray(custRes.customers)) setB2BCustomers(custRes.customers);
+        if (Array.isArray(invRes.invoices)) setB2BInvoices(invRes.invoices);
         showToast(res.message || 'Restored successfully from backup');
       } else {
         // Restore locally
         if (Array.isArray(jsonData.products)) setProducts(jsonData.products);
         if (Array.isArray(jsonData.zReports)) setZReports(jsonData.zReports);
+        if (Array.isArray(jsonData.b2bCustomers)) setB2BCustomers(jsonData.b2bCustomers);
+        if (Array.isArray(jsonData.b2bInvoices)) setB2BInvoices(jsonData.b2bInvoices);
         if (jsonData.user?.geminiApiKey) setGeminiApiKey(jsonData.user.geminiApiKey);
         showToast('Restored backup into local session');
       }
@@ -915,6 +1148,8 @@ export const AppProvider = ({ children }) => {
       value={{
         products,
         zReports,
+        b2bCustomers,
+        b2bInvoices,
         shopProfile,
         setShopProfile,
         geminiApiKey,
@@ -939,6 +1174,13 @@ export const AppProvider = ({ children }) => {
         deleteZReport,
         trashReports,
         restoreZReport,
+        addB2BCustomer,
+        updateB2BCustomer,
+        deleteB2BCustomer,
+        saveB2BInvoice,
+        recordB2BInvoicePayment,
+        cancelB2BInvoice,
+        deleteB2BInvoice,
         exportMonthlyReportCSV,
         exportMonthlyReportExcel,
         exportQuarterlyReportCSV,

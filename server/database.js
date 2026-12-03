@@ -111,11 +111,92 @@ export const initDatabase = () => {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    -- B2B Buyers / Parties Directory
+    CREATE TABLE IF NOT EXISTS b2b_customers (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      business_name TEXT NOT NULL,
+      gstin TEXT,
+      state_code TEXT,
+      phone TEXT,
+      email TEXT,
+      billing_address TEXT,
+      shipping_address TEXT,
+      notes TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    -- B2B GST Tax Invoices
+    CREATE TABLE IF NOT EXISTS b2b_invoices (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      customer_id TEXT,
+      invoice_number TEXT NOT NULL,
+      invoice_date TEXT NOT NULL,
+      due_date TEXT,
+      po_number TEXT,
+      buyer_name TEXT NOT NULL,
+      buyer_gstin TEXT,
+      buyer_phone TEXT,
+      buyer_email TEXT,
+      buyer_address TEXT,
+      place_of_supply TEXT,
+      supply_type TEXT DEFAULT 'INTRA',
+      pricing_mode TEXT DEFAULT 'EXCLUSIVE',
+      subtotal_taxable REAL DEFAULT 0,
+      discount_total REAL DEFAULT 0,
+      shipping_charge REAL DEFAULT 0,
+      cgst_total REAL DEFAULT 0,
+      sgst_total REAL DEFAULT 0,
+      igst_total REAL DEFAULT 0,
+      tax_total REAL DEFAULT 0,
+      round_off REAL DEFAULT 0,
+      grand_total REAL DEFAULT 0,
+      paid_amount REAL DEFAULT 0,
+      payment_mode TEXT DEFAULT 'Credit',
+      status TEXT DEFAULT 'Draft',
+      deduct_stock INTEGER DEFAULT 1,
+      stock_deducted INTEGER DEFAULT 0,
+      notes TEXT,
+      terms TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      UNIQUE(user_id, invoice_number)
+    );
+
+    -- B2B Invoice Line Items
+    CREATE TABLE IF NOT EXISTS b2b_invoice_items (
+      id TEXT PRIMARY KEY,
+      invoice_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      product_id TEXT,
+      product_name TEXT NOT NULL,
+      hsn_code TEXT NOT NULL,
+      quantity REAL NOT NULL,
+      unit TEXT DEFAULT 'pcs',
+      unit_price REAL NOT NULL,
+      discount_percent REAL DEFAULT 0,
+      tax_rate REAL DEFAULT 5,
+      taxable_value REAL NOT NULL,
+      cgst_amount REAL DEFAULT 0,
+      sgst_amount REAL DEFAULT 0,
+      igst_amount REAL DEFAULT 0,
+      line_total REAL NOT NULL,
+      FOREIGN KEY (invoice_id) REFERENCES b2b_invoices(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     -- Indexes for high-speed queries
     CREATE INDEX IF NOT EXISTS idx_products_user ON products(user_id);
     CREATE INDEX IF NOT EXISTS idx_zreports_user_date ON z_reports(user_id, date);
     CREATE INDEX IF NOT EXISTS idx_zreport_items_report ON z_report_items(z_report_id);
     CREATE INDEX IF NOT EXISTS idx_zreports_trash_user_date ON z_reports_trash(user_id, date);
+    CREATE INDEX IF NOT EXISTS idx_b2b_customers_user ON b2b_customers(user_id);
+    CREATE INDEX IF NOT EXISTS idx_b2b_invoices_user_date ON b2b_invoices(user_id, invoice_date);
+    CREATE INDEX IF NOT EXISTS idx_b2b_invoice_items_inv ON b2b_invoice_items(invoice_id);
   `);
 
   // Safe migrations in case the database was created earlier without the new personalization columns
@@ -136,6 +217,13 @@ export const initDatabase = () => {
   addColumnIfNotExists('users', 'receipt_footer', "TEXT DEFAULT 'Thank you for shopping with us! Please visit again.'");
   addColumnIfNotExists('users', 'gemini_preferred_model', "TEXT DEFAULT 'gemini-2.0-flash'");
   addColumnIfNotExists('users', 'dark_mode', "INTEGER DEFAULT 1");
+  addColumnIfNotExists('users', 'bank_name', "TEXT");
+  addColumnIfNotExists('users', 'bank_account_no', "TEXT");
+  addColumnIfNotExists('users', 'bank_ifsc', "TEXT");
+  addColumnIfNotExists('users', 'bank_branch', "TEXT");
+  addColumnIfNotExists('users', 'upi_id', "TEXT");
+  addColumnIfNotExists('users', 'invoice_terms', "TEXT DEFAULT 'Goods once sold will not be taken back or exchanged. Subject to local jurisdiction.'");
+  addColumnIfNotExists('users', 'invoice_prefix', "TEXT DEFAULT 'INV'");
 
   console.log('✅ SQLite database schema & personalization columns verified at:', dbPath);
 };

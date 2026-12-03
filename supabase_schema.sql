@@ -23,8 +23,24 @@ CREATE TABLE IF NOT EXISTS public.users (
   gemini_preferred_model TEXT DEFAULT 'gemini-2.0-flash',
   dark_mode INTEGER DEFAULT 1,
   role TEXT DEFAULT 'owner',
+  bank_name TEXT,
+  bank_account_no TEXT,
+  bank_ifsc TEXT,
+  bank_branch TEXT,
+  upi_id TEXT,
+  invoice_terms TEXT DEFAULT 'Goods once sold will not be taken back or exchanged. Subject to local jurisdiction.',
+  invoice_prefix TEXT DEFAULT 'INV',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Safe column migrations for existing Supabase deployments
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS bank_name TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS bank_account_no TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS bank_ifsc TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS bank_branch TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS upi_id TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS invoice_terms TEXT DEFAULT 'Goods once sold will not be taken back or exchanged. Subject to local jurisdiction.';
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS invoice_prefix TEXT DEFAULT 'INV';
 
 -- 2. Products Catalog Table
 CREATE TABLE IF NOT EXISTS public.products (
@@ -80,16 +96,97 @@ CREATE TABLE IF NOT EXISTS public.z_report_items (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- 5. B2B Buyers / Parties Directory
+CREATE TABLE IF NOT EXISTS public.b2b_customers (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  business_name TEXT NOT NULL,
+  gstin TEXT,
+  state_code TEXT,
+  phone TEXT,
+  email TEXT,
+  billing_address TEXT,
+  shipping_address TEXT,
+  notes TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 6. B2B GST Tax Invoices
+CREATE TABLE IF NOT EXISTS public.b2b_invoices (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  customer_id TEXT,
+  invoice_number TEXT NOT NULL,
+  invoice_date TEXT NOT NULL,
+  due_date TEXT,
+  po_number TEXT,
+  buyer_name TEXT NOT NULL,
+  buyer_gstin TEXT,
+  buyer_phone TEXT,
+  buyer_email TEXT,
+  buyer_address TEXT,
+  place_of_supply TEXT,
+  supply_type TEXT DEFAULT 'INTRA',
+  pricing_mode TEXT DEFAULT 'EXCLUSIVE',
+  subtotal_taxable NUMERIC DEFAULT 0,
+  discount_total NUMERIC DEFAULT 0,
+  shipping_charge NUMERIC DEFAULT 0,
+  cgst_total NUMERIC DEFAULT 0,
+  sgst_total NUMERIC DEFAULT 0,
+  igst_total NUMERIC DEFAULT 0,
+  tax_total NUMERIC DEFAULT 0,
+  round_off NUMERIC DEFAULT 0,
+  grand_total NUMERIC DEFAULT 0,
+  paid_amount NUMERIC DEFAULT 0,
+  payment_mode TEXT DEFAULT 'Credit',
+  status TEXT DEFAULT 'Draft',
+  deduct_stock INTEGER DEFAULT 1,
+  stock_deducted INTEGER DEFAULT 0,
+  notes TEXT,
+  terms TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(user_id, invoice_number)
+);
+
+-- 7. B2B Invoice Line Items
+CREATE TABLE IF NOT EXISTS public.b2b_invoice_items (
+  id TEXT PRIMARY KEY,
+  invoice_id TEXT NOT NULL REFERENCES public.b2b_invoices(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  product_id TEXT,
+  product_name TEXT NOT NULL,
+  hsn_code TEXT NOT NULL,
+  quantity NUMERIC NOT NULL,
+  unit TEXT DEFAULT 'pcs',
+  unit_price NUMERIC NOT NULL,
+  discount_percent NUMERIC DEFAULT 0,
+  tax_rate NUMERIC DEFAULT 5,
+  taxable_value NUMERIC NOT NULL,
+  cgst_amount NUMERIC DEFAULT 0,
+  sgst_amount NUMERIC DEFAULT 0,
+  igst_amount NUMERIC DEFAULT 0,
+  line_total NUMERIC NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- High-speed indexes
 CREATE INDEX IF NOT EXISTS idx_products_user ON public.products(user_id);
 CREATE INDEX IF NOT EXISTS idx_zreports_user_date ON public.z_reports(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_zreport_items_report ON public.z_report_items(z_report_id);
+CREATE INDEX IF NOT EXISTS idx_b2b_customers_user ON public.b2b_customers(user_id);
+CREATE INDEX IF NOT EXISTS idx_b2b_invoices_user_date ON public.b2b_invoices(user_id, invoice_date);
+CREATE INDEX IF NOT EXISTS idx_b2b_invoice_items_inv ON public.b2b_invoice_items(invoice_id);
 
 -- Row Level Security (RLS) - Permissive for authenticated server / service role
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.z_reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.z_report_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.b2b_customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.b2b_invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.b2b_invoice_items ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Full access for backend server" ON public.users;
 CREATE POLICY "Full access for backend server" ON public.users FOR ALL USING (true) WITH CHECK (true);
@@ -102,3 +199,12 @@ CREATE POLICY "Full access for backend server" ON public.z_reports FOR ALL USING
 
 DROP POLICY IF EXISTS "Full access for backend server" ON public.z_report_items;
 CREATE POLICY "Full access for backend server" ON public.z_report_items FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Full access for backend server" ON public.b2b_customers;
+CREATE POLICY "Full access for backend server" ON public.b2b_customers FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Full access for backend server" ON public.b2b_invoices;
+CREATE POLICY "Full access for backend server" ON public.b2b_invoices FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Full access for backend server" ON public.b2b_invoice_items;
+CREATE POLICY "Full access for backend server" ON public.b2b_invoice_items FOR ALL USING (true) WITH CHECK (true);

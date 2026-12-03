@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { ModalPortal } from './ModalPortal';
 import { 
   BarChart3, 
   Download, 
@@ -296,8 +297,13 @@ export const ReportsTab = () => {
       )}
 
       {/* Custom 2-Step Confirmation Modal for Invoice Delete */}
-      {saleToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+      <ModalPortal
+        isOpen={Boolean(saleToDelete)}
+        onClose={() => setSaleToDelete(null)}
+        backdropClassName="bg-black/60 backdrop-blur-sm"
+        closeOnBackdropClick
+      >
+        {saleToDelete && (
           <div className="bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-scale-up">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-red-100 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
@@ -352,8 +358,8 @@ export const ReportsTab = () => {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
     </div>
   );
 };

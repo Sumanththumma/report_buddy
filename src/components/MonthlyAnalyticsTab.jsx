@@ -40,6 +40,7 @@ export const MonthlyAnalyticsTab = () => {
     selectedAnalyticsMonth,
     setSelectedAnalyticsMonth,
     products,
+    b2bInvoices,
     updateProduct,
     addProduct,
     showToast
@@ -81,10 +82,11 @@ export const MonthlyAnalyticsTab = () => {
     }
   };
 
-  // Available months containing data
-  const availableMonths = Array.from(new Set(
-    zReports.map(r => r.date.substring(0, 7))
-  )).sort().reverse();
+  // Available months containing data (Z-reports or B2B invoices)
+  const availableMonths = Array.from(new Set([
+    ...zReports.map(r => r.date.substring(0, 7)),
+    ...(b2bInvoices || []).map(i => (i.invoiceDate || '').substring(0, 7)).filter(Boolean)
+  ])).sort().reverse();
 
   // Active month: Prioritize selected month if it exists, otherwise use latest month with reports
   const activeMonth = (selectedAnalyticsMonth && availableMonths.includes(selectedAnalyticsMonth))
@@ -389,10 +391,12 @@ export const MonthlyAnalyticsTab = () => {
       ) : analyticsSubTab === 'gst' ? (
         <GSTFilingView
           monthReports={monthReports}
+          b2bInvoices={(b2bInvoices || []).filter(i => (i.invoiceDate || '').startsWith(activeMonth))}
           selectedMonth={activeMonth}
           shopProfile={shopProfile}
           products={products}
           onUpdateProductHsn={handleUpdateProductHsn}
+          onOpenB2BInvoices={() => setActiveTab('b2b_invoices')}
         />
       ) : (
         <>

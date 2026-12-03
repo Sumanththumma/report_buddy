@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ModalPortal } from './ModalPortal';
 import { 
   Building2, 
   Share2, 
@@ -28,12 +29,14 @@ import {
 
 export const GSTFilingView = ({ 
   monthReports = [], 
+  b2bInvoices = [],
   selectedMonth = '', 
   shopProfile = {}, 
   products = [], 
-  onUpdateProductHsn 
+  onUpdateProductHsn,
+  onOpenB2BInvoices
 }) => {
-  const [activeTableTab, setActiveTableTab] = useState('table12'); // 'table12' | 'table7'
+  const [activeTableTab, setActiveTableTab] = useState('table12'); // 'table12' | 'table4' | 'table7'
   const [editingItemHsn, setEditingItemHsn] = useState(null);
   const [newHsnInput, setNewHsnInput] = useState('');
   const [newTaxRateInput, setNewTaxRateInput] = useState('5');
@@ -49,7 +52,8 @@ export const GSTFilingView = ({
     });
   };
 
-  const gstData = calculateMonthlyGST(monthReports, shopProfile);
+  const gstData = calculateMonthlyGST(monthReports, shopProfile, b2bInvoices);
+  const activeB2BCount = gstData.b2bTurnover?.invoiceCount || 0;
   const currency = shopProfile.currency || '₹';
   const dueDate = getGSTR1DueDate(selectedMonth);
   const placeOfSupply = getStateFromGstin(shopProfile.gstin);
@@ -81,7 +85,7 @@ export const GSTFilingView = ({
     setNewHsnInput('');
   };
 
-  if (!monthReports || monthReports.length === 0) {
+  if ((!monthReports || monthReports.length === 0) && activeB2BCount === 0) {
     return (
       <div className="bg-white dark:bg-zinc-900 rounded-3xl p-8 border border-neutral-200/80 dark:border-zinc-800/80 text-center space-y-3">
         <div className="w-12 h-12 rounded-2xl bg-rust-50 dark:bg-rust-950/60 border border-rust-200 dark:border-rust-800/60 text-rust-600 dark:text-rust-400 flex items-center justify-center mx-auto shadow-spray-rust">
@@ -239,10 +243,12 @@ export const GSTFilingView = ({
             {currency}{gstData.turnover.totalGST.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
           </p>
           <div className="text-[10px] text-rust-700 dark:text-rust-300/80 space-y-0.5">
-            <div>CGST (Central): {currency}{gstData.turnover.cgst.toFixed(2)}</div>
-            <div>SGST (State): {currency}{gstData.turnover.sgst.toFixed(2)}</div>
+            <div>CGST: {currency}{gstData.turnover.cgst.toFixed(2)} | SGST: {currency}{gstData.turnover.sgst.toFixed(2)}</div>
+            {(gstData.turnover.igst || 0) > 0 && (
+              <div>IGST (Inter-State): {currency}{gstData.turnover.igst.toFixed(2)}</div>
+            )}
             <div className="text-[9px] text-neutral-500 dark:text-zinc-400 italic pt-0.5">
-              5% GST = 2.5% CGST + 2.5% SGST (50/50 split)
+              B2C + {activeB2BCount} B2B invoice{activeB2BCount === 1 ? '' : 's'}
             </div>
           </div>
         </div>
@@ -340,35 +346,51 @@ export const GSTFilingView = ({
         </div>
       </div>
 
-      {/* Segmented Table Switcher (Table 12 HSN vs Table 7 Slabs) */}
+      {/* Segmented Table Switcher (Table 12 HSN vs Table 4 B2B vs Table 7 Slabs) */}
       <div className="bg-white dark:bg-zinc-900 rounded-3xl p-4 sm:p-5 border border-neutral-200/80 dark:border-zinc-800/80 shadow-2xs space-y-3">
-        <div className="flex items-center justify-between border-b border-neutral-100 dark:border-zinc-800 pb-3">
-          <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-neutral-100 dark:bg-zinc-800 border border-neutral-200/80 dark:border-zinc-700">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 dark:border-zinc-800 pb-3">
+          <div className="flex items-center gap-1 p-1 rounded-2xl bg-neutral-100 dark:bg-zinc-800 border border-neutral-200/80 dark:border-zinc-700 overflow-x-auto no-scrollbar">
             <button
               onClick={() => setActiveTableTab('table12')}
-              className={`py-1.5 px-3 rounded-xl font-display font-bold text-xs transition-all ${
+              className={`py-1.5 px-3 rounded-xl font-display font-bold text-xs whitespace-nowrap transition-all ${
                 activeTableTab === 'table12'
                   ? 'bg-white dark:bg-zinc-900 text-neutral-900 dark:text-neutral-100 shadow-2xs'
                   : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-zinc-200'
               }`}
             >
-              Table 12: HSN Summary ({gstData.table12.length})
+              Table 12: HSN ({gstData.table12.length})
+            </button>
+            <button
+              onClick={() => setActiveTableTab('table4')}
+              className={`py-1.5 px-3 rounded-xl font-display font-bold text-xs whitespace-nowrap transition-all ${
+                activeTableTab === 'table4'
+                  ? 'bg-white dark:bg-zinc-900 text-neutral-900 dark:text-neutral-100 shadow-2xs'
+                  : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              Table 4: B2B ({gstData.table4?.length || 0})
             </button>
             <button
               onClick={() => setActiveTableTab('table7')}
-              className={`py-1.5 px-3 rounded-xl font-display font-bold text-xs transition-all ${
+              className={`py-1.5 px-3 rounded-xl font-display font-bold text-xs whitespace-nowrap transition-all ${
                 activeTableTab === 'table7'
                   ? 'bg-white dark:bg-zinc-900 text-neutral-900 dark:text-neutral-100 shadow-2xs'
                   : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-zinc-200'
               }`}
             >
-              Table 7: Rate Slabs ({gstData.table7.length})
+              Table 7: B2C Slabs ({gstData.table7.length})
             </button>
           </div>
 
-          <span className="text-[11px] text-neutral-600 dark:text-zinc-400 hidden sm:inline">
-            Intra-State B2C Supplies
-          </span>
+          {onOpenB2BInvoices && (
+            <button
+              type="button"
+              onClick={onOpenB2BInvoices}
+              className="text-[11px] font-display font-bold text-rust-600 dark:text-rust-400 hover:underline print:hidden"
+            >
+              + Manage B2B Invoices
+            </button>
+          )}
         </div>
 
         {/* Table 12: HSN Outward Supplies */}
@@ -384,6 +406,7 @@ export const GSTFilingView = ({
                   <th className="py-2.5 px-3 text-right">Gross Value</th>
                   <th className="py-2.5 px-3 text-right">Taxable Value</th>
                   <th className="py-2.5 px-3 text-right">Total GST</th>
+                  <th className="py-2.5 px-3 text-right">IGST</th>
                   <th className="py-2.5 px-3 text-right">CGST (Central)</th>
                   <th className="py-2.5 px-3 text-right">SGST (State)</th>
                 </tr>
@@ -455,6 +478,9 @@ export const GSTFilingView = ({
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-neutral-800 dark:text-zinc-200">
+                          {currency}{(row.igst || 0).toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-neutral-800 dark:text-zinc-200">
                           {currency}{row.cgst.toFixed(2)}
                           <span className="text-[10px] text-neutral-400 block font-normal font-sans">
                             @ {row.cgstRate}%
@@ -471,7 +497,7 @@ export const GSTFilingView = ({
                       {/* Expandable Product Varieties Details Grid */}
                       {isExpanded && hasItems && (
                         <tr className="bg-neutral-50/70 dark:bg-zinc-850/40 border-b border-neutral-200/60 dark:border-zinc-800/60">
-                          <td colSpan={9} className="p-3 pl-8">
+                          <td colSpan={10} className="p-3 pl-8">
                             <div className="space-y-2">
                               <div className="flex items-center justify-between text-[11px] font-semibold text-neutral-600 dark:text-zinc-400">
                                 <span>Specific Shop Items Filed under HSN {row.hsnCode}:</span>
@@ -514,11 +540,84 @@ export const GSTFilingView = ({
                   <td className="py-3 px-3 text-right">{currency}{gstData.turnover.grossSales.toFixed(2)}</td>
                   <td className="py-3 px-3 text-right">{currency}{gstData.turnover.taxableValue.toFixed(2)}</td>
                   <td className="py-3 px-3 text-right">—</td>
+                  <td className="py-3 px-3 text-right">{currency}{(gstData.turnover.igst || 0).toFixed(2)}</td>
                   <td className="py-3 px-3 text-right">{currency}{gstData.turnover.cgst.toFixed(2)}</td>
                   <td className="py-3 px-3 text-right">{currency}{gstData.turnover.sgst.toFixed(2)}</td>
                 </tr>
               </tfoot>
             </table>
+          </div>
+        )}
+
+        {/* Table 4: B2B Supplies (Registered Tax Invoices) */}
+        {activeTableTab === 'table4' && (
+          <div className="overflow-x-auto">
+            {(gstData.table4 || []).length === 0 ? (
+              <div className="py-8 text-center space-y-2">
+                <p className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
+                  No Issued B2B Tax Invoices for {monthDisplay}
+                </p>
+                <p className="text-[11px] text-neutral-500 dark:text-zinc-400">
+                  Issued B2B invoices (excluding Draft &amp; Cancelled) automatically populate GSTR-1 Table 4 and Table 12.
+                </p>
+                {onOpenB2BInvoices && (
+                  <button
+                    type="button"
+                    onClick={onOpenB2BInvoices}
+                    className="mt-1 px-3.5 py-1.5 rounded-xl bg-rust-600 hover:bg-rust-700 text-white font-display font-bold text-xs"
+                  >
+                    Create B2B Invoice
+                  </button>
+                )}
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-200/80 dark:border-zinc-800 text-neutral-600 dark:text-zinc-400 font-display font-semibold">
+                    <th className="py-2.5 px-3">Invoice #</th>
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Recipient / Buyer</th>
+                    <th className="py-2.5 px-3">Buyer GSTIN</th>
+                    <th className="py-2.5 px-3">Place of Supply</th>
+                    <th className="py-2.5 px-3 text-right">Taxable</th>
+                    <th className="py-2.5 px-3 text-right">IGST</th>
+                    <th className="py-2.5 px-3 text-right">CGST</th>
+                    <th className="py-2.5 px-3 text-right">SGST</th>
+                    <th className="py-2.5 px-3 text-right">Invoice Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 dark:divide-zinc-800/60 font-sans tabular-nums">
+                  {gstData.table4.map((row) => (
+                    <tr key={row.id} className="hover:bg-neutral-50/50 dark:hover:bg-zinc-850/40">
+                      <td className="py-2.5 px-3 font-mono font-bold text-neutral-900 dark:text-neutral-100">
+                        {row.invoiceNumber}
+                      </td>
+                      <td className="py-2.5 px-3 text-neutral-600 dark:text-zinc-400">{row.invoiceDate}</td>
+                      <td className="py-2.5 px-3 font-semibold text-neutral-900 dark:text-neutral-100">{row.buyerName}</td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-neutral-700 dark:text-zinc-300">{row.buyerGstin}</td>
+                      <td className="py-2.5 px-3 text-[11px] text-neutral-600 dark:text-zinc-400">{row.placeOfSupply}</td>
+                      <td className="py-2.5 px-3 text-right font-semibold">{currency}{row.taxableValue.toFixed(2)}</td>
+                      <td className="py-2.5 px-3 text-right font-mono">{currency}{row.igst.toFixed(2)}</td>
+                      <td className="py-2.5 px-3 text-right font-mono">{currency}{row.cgst.toFixed(2)}</td>
+                      <td className="py-2.5 px-3 text-right font-mono">{currency}{row.sgst.toFixed(2)}</td>
+                      <td className="py-2.5 px-3 text-right font-display font-bold text-neutral-900 dark:text-neutral-100">
+                        {currency}{row.grandTotal.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-neutral-300 dark:border-zinc-700 font-display font-bold text-neutral-900 dark:text-neutral-100 tabular-nums">
+                    <td className="py-3 px-3" colSpan="5">Total B2B Outward Supplies ({gstData.b2bTurnover.invoiceCount} Invoices)</td>
+                    <td className="py-3 px-3 text-right">{currency}{gstData.b2bTurnover.taxableValue.toFixed(2)}</td>
+                    <td className="py-3 px-3 text-right">{currency}{gstData.b2bTurnover.igst.toFixed(2)}</td>
+                    <td className="py-3 px-3 text-right">{currency}{gstData.b2bTurnover.cgst.toFixed(2)}</td>
+                    <td className="py-3 px-3 text-right">{currency}{gstData.b2bTurnover.sgst.toFixed(2)}</td>
+                    <td className="py-3 px-3 text-right">{currency}{gstData.b2bTurnover.grossSales.toFixed(2)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            )}
           </div>
         )}
 
@@ -588,8 +687,13 @@ export const GSTFilingView = ({
       </div>
 
       {/* In-Line Modal to Fix Missing HSN Code */}
-      {editingItemHsn && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+      <ModalPortal
+        isOpen={Boolean(editingItemHsn)}
+        onClose={() => setEditingItemHsn(null)}
+        backdropClassName="bg-black/60 backdrop-blur-sm"
+        closeOnBackdropClick
+      >
+        {editingItemHsn && (
           <div className="bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-scale-up">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-rust-100 dark:bg-rust-950/60 text-rust-600 dark:text-rust-400 flex items-center justify-center shrink-0">
@@ -657,8 +761,8 @@ export const GSTFilingView = ({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
     </div>
   );
 };

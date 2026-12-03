@@ -29,20 +29,20 @@ export const getUserByEmail = async (email) => {
   }
 };
 
+const USER_PUBLIC_COLUMNS = 'id, email, shop_name, owner_name, store_category, tagline, logo_icon, theme_color, phone, address, receipt_footer, gstin, currency, role, gemini_api_key, gemini_preferred_model, dark_mode, bank_name, bank_account_no, bank_ifsc, bank_branch, upi_id, invoice_terms, invoice_prefix, created_at';
+
 export const getUserById = async (id) => {
   if (isSupabaseEnabled()) {
     const { data, error } = await supabase
       .from('users')
-      .select('id, email, shop_name, owner_name, store_category, tagline, logo_icon, theme_color, phone, address, receipt_footer, gstin, currency, role, gemini_api_key, gemini_preferred_model, dark_mode, created_at')
+      .select(USER_PUBLIC_COLUMNS)
       .eq('id', id)
       .maybeSingle();
     if (error) throw error;
     return data;
   } else {
     return db.prepare(`
-      SELECT id, email, shop_name, owner_name, store_category, tagline,
-             logo_icon, theme_color, phone, address, receipt_footer,
-             gstin, currency, role, gemini_api_key, gemini_preferred_model, dark_mode, created_at
+      SELECT ${USER_PUBLIC_COLUMNS}
       FROM users WHERE id = ?
     `).get(id);
   }
@@ -53,7 +53,7 @@ export const createUser = async (userData) => {
     const { data, error } = await supabase
       .from('users')
       .insert([userData])
-      .select('id, email, shop_name, owner_name, store_category, tagline, logo_icon, theme_color, phone, address, receipt_footer, gstin, currency, role, gemini_api_key, gemini_preferred_model, dark_mode, created_at')
+      .select(USER_PUBLIC_COLUMNS)
       .single();
     if (error) throw error;
     return data;
@@ -96,7 +96,7 @@ export const updateUserProfile = async (id, updates) => {
       .from('users')
       .update(updates)
       .eq('id', id)
-      .select('id, email, shop_name, owner_name, store_category, tagline, logo_icon, theme_color, phone, address, receipt_footer, gstin, currency, role, gemini_api_key, gemini_preferred_model, dark_mode, created_at')
+      .select(USER_PUBLIC_COLUMNS)
       .single();
     if (error) throw error;
     return data;
@@ -116,7 +116,14 @@ export const updateUserProfile = async (id, updates) => {
           currency = COALESCE(?, currency),
           gemini_api_key = COALESCE(?, gemini_api_key),
           gemini_preferred_model = COALESCE(?, gemini_preferred_model),
-          dark_mode = COALESCE(?, dark_mode)
+          dark_mode = COALESCE(?, dark_mode),
+          bank_name = COALESCE(?, bank_name),
+          bank_account_no = COALESCE(?, bank_account_no),
+          bank_ifsc = COALESCE(?, bank_ifsc),
+          bank_branch = COALESCE(?, bank_branch),
+          upi_id = COALESCE(?, upi_id),
+          invoice_terms = COALESCE(?, invoice_terms),
+          invoice_prefix = COALESCE(?, invoice_prefix)
       WHERE id = ?
     `).run(
       updates.shop_name,
@@ -133,6 +140,13 @@ export const updateUserProfile = async (id, updates) => {
       updates.gemini_api_key,
       updates.gemini_preferred_model,
       updates.dark_mode,
+      updates.bank_name ?? null,
+      updates.bank_account_no ?? null,
+      updates.bank_ifsc ?? null,
+      updates.bank_branch ?? null,
+      updates.upi_id ?? null,
+      updates.invoice_terms ?? null,
+      updates.invoice_prefix ?? null,
       id
     );
 
@@ -1197,6 +1211,532 @@ export const restoreZReportFromTrash = async (date, userId) => {
 };
 
 // -------------------------------------------------------------
+// B2B CUSTOMERS (PARTIES) OPERATIONS
+// -------------------------------------------------------------
+
+const mapCustomerRow = (c) => ({
+  id: c.id,
+  userId: c.user_id,
+  businessName: c.business_name,
+  gstin: c.gstin || '',
+  stateCode: c.state_code || '',
+  phone: c.phone || '',
+  email: c.email || '',
+  billingAddress: c.billing_address || '',
+  shippingAddress: c.shipping_address || '',
+  notes: c.notes || '',
+  createdAt: c.created_at,
+  updatedAt: c.updated_at
+});
+
+export const getB2BCustomers = async (userId) => {
+  if (isSupabaseEnabled()) {
+    const { data, error } = await supabase
+      .from('b2b_customers')
+      .select('*')
+      .eq('user_id', userId)
+      .order('business_name', { ascending: true });
+    if (error) throw error;
+    return (data || []).map(mapCustomerRow);
+  }
+  return db
+    .prepare('SELECT * FROM b2b_customers WHERE user_id = ? ORDER BY business_name ASC')
+    .all(userId)
+    .map(mapCustomerRow);
+};
+
+export const createB2BCustomer = async (customerData) => {
+  const row = {
+    id: customerData.id,
+    user_id: customerData.userId,
+    business_name: (customerData.businessName || '').trim(),
+    gstin: customerData.gstin ? customerData.gstin.trim().toUpperCase() : '',
+    state_code: customerData.stateCode || '',
+    phone: customerData.phone || '',
+    email: customerData.email || '',
+    billing_address: customerData.billingAddress || '',
+    shipping_address: customerData.shippingAddress || '',
+    notes: customerData.notes || ''
+  };
+
+  if (isSupabaseEnabled()) {
+    const { data, error } = await supabase.from('b2b_customers').insert([row]).select().single();
+    if (error) throw error;
+    return mapCustomerRow(data);
+  }
+
+  db.prepare(`
+    INSERT INTO b2b_customers (
+      id, user_id, business_name, gstin, state_code, phone, email, billing_address, shipping_address, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    row.id,
+    row.user_id,
+    row.business_name,
+    row.gstin,
+    row.state_code,
+    row.phone,
+    row.email,
+    row.billing_address,
+    row.shipping_address,
+    row.notes
+  );
+  const created = db.prepare('SELECT * FROM b2b_customers WHERE id = ?').get(row.id);
+  return mapCustomerRow(created);
+};
+
+export const updateB2BCustomer = async (id, userId, updates) => {
+  if (isSupabaseEnabled()) {
+    const row = {
+      business_name: updates.businessName,
+      gstin: updates.gstin !== undefined ? (updates.gstin || '').trim().toUpperCase() : undefined,
+      state_code: updates.stateCode,
+      phone: updates.phone,
+      email: updates.email,
+      billing_address: updates.billingAddress,
+      shipping_address: updates.shippingAddress,
+      notes: updates.notes,
+      updated_at: new Date().toISOString()
+    };
+    Object.keys(row).forEach(k => row[k] === undefined && delete row[k]);
+    const { data, error } = await supabase
+      .from('b2b_customers')
+      .update(row)
+      .eq('id', id)
+      .eq('user_id', userId)
+      .select()
+      .single();
+    if (error) throw error;
+    return mapCustomerRow(data);
+  }
+
+  db.prepare(`
+    UPDATE b2b_customers
+    SET business_name = COALESCE(?, business_name),
+        gstin = COALESCE(?, gstin),
+        state_code = COALESCE(?, state_code),
+        phone = COALESCE(?, phone),
+        email = COALESCE(?, email),
+        billing_address = COALESCE(?, billing_address),
+        shipping_address = COALESCE(?, shipping_address),
+        notes = COALESCE(?, notes),
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND user_id = ?
+  `).run(
+    updates.businessName ?? null,
+    updates.gstin !== undefined ? (updates.gstin || '').trim().toUpperCase() : null,
+    updates.stateCode ?? null,
+    updates.phone ?? null,
+    updates.email ?? null,
+    updates.billingAddress ?? null,
+    updates.shippingAddress ?? null,
+    updates.notes ?? null,
+    id,
+    userId
+  );
+  const updated = db.prepare('SELECT * FROM b2b_customers WHERE id = ? AND user_id = ?').get(id, userId);
+  return updated ? mapCustomerRow(updated) : null;
+};
+
+export const deleteB2BCustomer = async (id, userId) => {
+  if (isSupabaseEnabled()) {
+    const { error } = await supabase.from('b2b_customers').delete().eq('id', id).eq('user_id', userId);
+    if (error) throw error;
+    return { deleted: true };
+  }
+  db.prepare('DELETE FROM b2b_customers WHERE id = ? AND user_id = ?').run(id, userId);
+  return { deleted: true };
+};
+
+// -------------------------------------------------------------
+// B2B INVOICES & LINE ITEMS OPERATIONS
+// -------------------------------------------------------------
+
+const mapInvoiceItemRow = (it) => ({
+  id: it.id,
+  invoiceId: it.invoice_id,
+  productId: it.product_id || null,
+  productName: it.product_name,
+  hsnCode: it.hsn_code,
+  quantity: parseFloat(it.quantity) || 0,
+  unit: it.unit || 'pcs',
+  unitPrice: parseFloat(it.unit_price) || 0,
+  discountPercent: parseFloat(it.discount_percent) || 0,
+  taxRate: parseFloat(it.tax_rate) || 0,
+  taxableValue: parseFloat(it.taxable_value) || 0,
+  cgstAmount: parseFloat(it.cgst_amount) || 0,
+  sgstAmount: parseFloat(it.sgst_amount) || 0,
+  igstAmount: parseFloat(it.igst_amount) || 0,
+  lineTotal: parseFloat(it.line_total) || 0
+});
+
+const mapInvoiceRow = (inv, items = []) => ({
+  id: inv.id,
+  userId: inv.user_id,
+  customerId: inv.customer_id || null,
+  invoiceNumber: inv.invoice_number,
+  invoiceDate: inv.invoice_date,
+  dueDate: inv.due_date || '',
+  poNumber: inv.po_number || '',
+  buyerName: inv.buyer_name,
+  buyerGstin: inv.buyer_gstin || '',
+  buyerPhone: inv.buyer_phone || '',
+  buyerEmail: inv.buyer_email || '',
+  buyerAddress: inv.buyer_address || '',
+  placeOfSupply: inv.place_of_supply || '',
+  supplyType: inv.supply_type || 'INTRA',
+  pricingMode: inv.pricing_mode || 'EXCLUSIVE',
+  subtotalTaxable: parseFloat(inv.subtotal_taxable) || 0,
+  discountTotal: parseFloat(inv.discount_total) || 0,
+  shippingCharge: parseFloat(inv.shipping_charge) || 0,
+  cgstTotal: parseFloat(inv.cgst_total) || 0,
+  sgstTotal: parseFloat(inv.sgst_total) || 0,
+  igstTotal: parseFloat(inv.igst_total) || 0,
+  taxTotal: parseFloat(inv.tax_total) || 0,
+  roundOff: parseFloat(inv.round_off) || 0,
+  grandTotal: parseFloat(inv.grand_total) || 0,
+  paidAmount: parseFloat(inv.paid_amount) || 0,
+  paymentMode: inv.payment_mode || 'Credit',
+  status: inv.status || 'Draft',
+  deductStock: Boolean(inv.deduct_stock),
+  stockDeducted: Boolean(inv.stock_deducted),
+  notes: inv.notes || '',
+  terms: inv.terms || '',
+  items,
+  createdAt: inv.created_at,
+  updatedAt: inv.updated_at
+});
+
+const adjustCatalogStockForItems = async (userId, items = [], direction = -1) => {
+  for (const item of items) {
+    const prodId = item.productId || item.product_id;
+    const qty = Math.round(parseFloat(item.quantity) || 0);
+    if (!prodId || qty <= 0) continue;
+    const delta = direction * qty;
+
+    if (isSupabaseEnabled()) {
+      const { data: prod } = await supabase
+        .from('products')
+        .select('id, stock')
+        .eq('id', prodId)
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (prod) {
+        const nextStock = Math.max(0, (parseInt(prod.stock, 10) || 0) + delta);
+        await supabase.from('products').update({ stock: nextStock }).eq('id', prodId).eq('user_id', userId);
+      }
+    } else {
+      db.prepare('UPDATE products SET stock = MAX(0, stock + ?), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?')
+        .run(delta, prodId, userId);
+    }
+  }
+};
+
+export const getB2BInvoices = async (userId, month = null) => {
+  if (isSupabaseEnabled()) {
+    let query = supabase
+      .from('b2b_invoices')
+      .select('*')
+      .eq('user_id', userId)
+      .order('invoice_date', { ascending: false })
+      .order('created_at', { ascending: false });
+    if (month) {
+      query = query.like('invoice_date', `${month}%`);
+    }
+    const { data: invoices, error } = await query;
+    if (error) throw error;
+    if (!invoices || invoices.length === 0) return [];
+
+    const invoiceIds = invoices.map(inv => inv.id);
+    const { data: allItems, error: itemsErr } = await supabase
+      .from('b2b_invoice_items')
+      .select('*')
+      .in('invoice_id', invoiceIds);
+    if (itemsErr) throw itemsErr;
+
+    const itemMap = new Map();
+    (allItems || []).forEach(it => {
+      if (!itemMap.has(it.invoice_id)) itemMap.set(it.invoice_id, []);
+      itemMap.get(it.invoice_id).push(mapInvoiceItemRow(it));
+    });
+    return invoices.map(inv => mapInvoiceRow(inv, itemMap.get(inv.id) || []));
+  }
+
+  let sql = 'SELECT * FROM b2b_invoices WHERE user_id = ?';
+  const params = [userId];
+  if (month) {
+    sql += ' AND invoice_date LIKE ?';
+    params.push(`${month}%`);
+  }
+  sql += ' ORDER BY invoice_date DESC, created_at DESC';
+  const invoices = db.prepare(sql).all(...params);
+  const itemStmt = db.prepare('SELECT * FROM b2b_invoice_items WHERE invoice_id = ?');
+  return invoices.map(inv => {
+    const items = itemStmt.all(inv.id).map(mapInvoiceItemRow);
+    return mapInvoiceRow(inv, items);
+  });
+};
+
+export const getB2BInvoiceById = async (id, userId) => {
+  if (isSupabaseEnabled()) {
+    const { data: inv, error } = await supabase
+      .from('b2b_invoices')
+      .select('*')
+      .eq('id', id)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!inv) return null;
+    const { data: items } = await supabase.from('b2b_invoice_items').select('*').eq('invoice_id', inv.id);
+    return mapInvoiceRow(inv, (items || []).map(mapInvoiceItemRow));
+  }
+
+  const inv = db.prepare('SELECT * FROM b2b_invoices WHERE id = ? AND user_id = ?').get(id, userId);
+  if (!inv) return null;
+  const items = db.prepare('SELECT * FROM b2b_invoice_items WHERE invoice_id = ?').all(inv.id).map(mapInvoiceItemRow);
+  return mapInvoiceRow(inv, items);
+};
+
+export const saveB2BInvoice = async (invoiceData, items = []) => {
+  const userId = invoiceData.userId;
+  const invoiceId = invoiceData.id;
+  const existing = await getB2BInvoiceById(invoiceId, userId);
+
+  // Restore previously deducted stock first so edits & cancellations are always idempotent
+  if (existing && existing.stockDeducted) {
+    await adjustCatalogStockForItems(userId, existing.items || [], +1);
+  }
+
+  const status = invoiceData.status || 'Draft';
+  const deductStock = invoiceData.deductStock !== undefined ? Boolean(invoiceData.deductStock) : true;
+  const isActiveInvoice = status !== 'Draft' && status !== 'Cancelled';
+  const shouldDeductNow = deductStock && isActiveInvoice;
+
+  const row = {
+    id: invoiceId,
+    user_id: userId,
+    customer_id: invoiceData.customerId || null,
+    invoice_number: invoiceData.invoiceNumber.trim(),
+    invoice_date: invoiceData.invoiceDate,
+    due_date: invoiceData.dueDate || null,
+    po_number: invoiceData.poNumber || '',
+    buyer_name: invoiceData.buyerName.trim(),
+    buyer_gstin: invoiceData.buyerGstin ? invoiceData.buyerGstin.trim().toUpperCase() : '',
+    buyer_phone: invoiceData.buyerPhone || '',
+    buyer_email: invoiceData.buyerEmail || '',
+    buyer_address: invoiceData.buyerAddress || '',
+    place_of_supply: invoiceData.placeOfSupply || '',
+    supply_type: invoiceData.supplyType || 'INTRA',
+    pricing_mode: invoiceData.pricingMode || 'EXCLUSIVE',
+    subtotal_taxable: parseFloat(invoiceData.subtotalTaxable) || 0,
+    discount_total: parseFloat(invoiceData.discountTotal) || 0,
+    shipping_charge: parseFloat(invoiceData.shippingCharge) || 0,
+    cgst_total: parseFloat(invoiceData.cgstTotal) || 0,
+    sgst_total: parseFloat(invoiceData.sgstTotal) || 0,
+    igst_total: parseFloat(invoiceData.igstTotal) || 0,
+    tax_total: parseFloat(invoiceData.taxTotal) || 0,
+    round_off: parseFloat(invoiceData.roundOff) || 0,
+    grand_total: parseFloat(invoiceData.grandTotal) || 0,
+    paid_amount: parseFloat(invoiceData.paidAmount) || 0,
+    payment_mode: invoiceData.paymentMode || 'Credit',
+    status,
+    deduct_stock: deductStock ? 1 : 0,
+    stock_deducted: shouldDeductNow ? 1 : 0,
+    notes: invoiceData.notes || '',
+    terms: invoiceData.terms || ''
+  };
+
+  const itemRows = (items || []).map((it, idx) => ({
+    id: it.id || `b2bi-${invoiceId}-${idx}-${Date.now()}`,
+    invoice_id: invoiceId,
+    user_id: userId,
+    product_id: it.productId || null,
+    product_name: (it.productName || 'Item').trim(),
+    hsn_code: (it.hsnCode || '999999').toString().trim(),
+    quantity: parseFloat(it.quantity) || 1,
+    unit: it.unit || 'pcs',
+    unit_price: parseFloat(it.unitPrice) || 0,
+    discount_percent: parseFloat(it.discountPercent) || 0,
+    tax_rate: parseFloat(it.taxRate) || 0,
+    taxable_value: parseFloat(it.taxableValue) || 0,
+    cgst_amount: parseFloat(it.cgstAmount) || 0,
+    sgst_amount: parseFloat(it.sgstAmount) || 0,
+    igst_amount: parseFloat(it.igstAmount) || 0,
+    line_total: parseFloat(it.lineTotal) || 0
+  }));
+
+  if (isSupabaseEnabled()) {
+    const { error: invErr } = await supabase
+      .from('b2b_invoices')
+      .upsert([{ ...row, updated_at: new Date().toISOString() }], { onConflict: 'id' });
+    if (invErr) throw invErr;
+
+    await supabase.from('b2b_invoice_items').delete().eq('invoice_id', invoiceId).eq('user_id', userId);
+    if (itemRows.length > 0) {
+      const { error: itemsErr } = await supabase.from('b2b_invoice_items').insert(itemRows);
+      if (itemsErr) throw itemsErr;
+    }
+  } else {
+    db.transaction(() => {
+      if (existing) {
+        db.prepare(`
+          UPDATE b2b_invoices SET
+            customer_id = ?, invoice_number = ?, invoice_date = ?, due_date = ?, po_number = ?,
+            buyer_name = ?, buyer_gstin = ?, buyer_phone = ?, buyer_email = ?, buyer_address = ?,
+            place_of_supply = ?, supply_type = ?, pricing_mode = ?,
+            subtotal_taxable = ?, discount_total = ?, shipping_charge = ?,
+            cgst_total = ?, sgst_total = ?, igst_total = ?, tax_total = ?,
+            round_off = ?, grand_total = ?, paid_amount = ?, payment_mode = ?,
+            status = ?, deduct_stock = ?, stock_deducted = ?, notes = ?, terms = ?,
+            updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND user_id = ?
+        `).run(
+          row.customer_id, row.invoice_number, row.invoice_date, row.due_date, row.po_number,
+          row.buyer_name, row.buyer_gstin, row.buyer_phone, row.buyer_email, row.buyer_address,
+          row.place_of_supply, row.supply_type, row.pricing_mode,
+          row.subtotal_taxable, row.discount_total, row.shipping_charge,
+          row.cgst_total, row.sgst_total, row.igst_total, row.tax_total,
+          row.round_off, row.grand_total, row.paid_amount, row.payment_mode,
+          row.status, row.deduct_stock, row.stock_deducted, row.notes, row.terms,
+          invoiceId, userId
+        );
+      } else {
+        db.prepare(`
+          INSERT INTO b2b_invoices (
+            id, user_id, customer_id, invoice_number, invoice_date, due_date, po_number,
+            buyer_name, buyer_gstin, buyer_phone, buyer_email, buyer_address,
+            place_of_supply, supply_type, pricing_mode,
+            subtotal_taxable, discount_total, shipping_charge,
+            cgst_total, sgst_total, igst_total, tax_total,
+            round_off, grand_total, paid_amount, payment_mode,
+            status, deduct_stock, stock_deducted, notes, terms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          row.id, row.user_id, row.customer_id, row.invoice_number, row.invoice_date, row.due_date, row.po_number,
+          row.buyer_name, row.buyer_gstin, row.buyer_phone, row.buyer_email, row.buyer_address,
+          row.place_of_supply, row.supply_type, row.pricing_mode,
+          row.subtotal_taxable, row.discount_total, row.shipping_charge,
+          row.cgst_total, row.sgst_total, row.igst_total, row.tax_total,
+          row.round_off, row.grand_total, row.paid_amount, row.payment_mode,
+          row.status, row.deduct_stock, row.stock_deducted, row.notes, row.terms
+        );
+      }
+
+      db.prepare('DELETE FROM b2b_invoice_items WHERE invoice_id = ?').run(invoiceId);
+      const insertItem = db.prepare(`
+        INSERT INTO b2b_invoice_items (
+          id, invoice_id, user_id, product_id, product_name, hsn_code,
+          quantity, unit, unit_price, discount_percent, tax_rate,
+          taxable_value, cgst_amount, sgst_amount, igst_amount, line_total
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const it of itemRows) {
+        insertItem.run(
+          it.id, it.invoice_id, it.user_id, it.product_id, it.product_name, it.hsn_code,
+          it.quantity, it.unit, it.unit_price, it.discount_percent, it.tax_rate,
+          it.taxable_value, it.cgst_amount, it.sgst_amount, it.igst_amount, it.line_total
+        );
+      }
+    })();
+  }
+
+  if (shouldDeductNow) {
+    await adjustCatalogStockForItems(userId, itemRows.map(mapInvoiceItemRow), -1);
+  }
+
+  return getB2BInvoiceById(invoiceId, userId);
+};
+
+export const recordB2BInvoicePayment = async (id, userId, { paidAmount, paymentMode }) => {
+  const existing = await getB2BInvoiceById(id, userId);
+  if (!existing) return null;
+  if (existing.status === 'Cancelled') {
+    throw new Error('Cannot record payment for a cancelled invoice.');
+  }
+
+  const nextPaid = Math.max(0, Math.min(existing.grandTotal, parseFloat(paidAmount) || 0));
+  let nextStatus = existing.status;
+  if (nextPaid >= existing.grandTotal - 0.01 && existing.grandTotal > 0) {
+    nextStatus = 'Paid';
+  } else if (nextPaid > 0) {
+    nextStatus = 'Partially Paid';
+  } else if (existing.status === 'Paid' || existing.status === 'Partially Paid') {
+    nextStatus = 'Issued';
+  }
+
+  // If invoice was Draft and payment is recorded, issue it & handle stock deduction
+  if (existing.status === 'Draft' && nextPaid > 0) {
+    return saveB2BInvoice(
+      { ...existing, userId, paidAmount: nextPaid, paymentMode: paymentMode || existing.paymentMode, status: nextStatus },
+      existing.items
+    );
+  }
+
+  if (isSupabaseEnabled()) {
+    await supabase
+      .from('b2b_invoices')
+      .update({
+        paid_amount: nextPaid,
+        payment_mode: paymentMode || existing.paymentMode,
+        status: nextStatus,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', id)
+      .eq('user_id', userId);
+  } else {
+    db.prepare(`
+      UPDATE b2b_invoices
+      SET paid_amount = ?, payment_mode = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND user_id = ?
+    `).run(nextPaid, paymentMode || existing.paymentMode, nextStatus, id, userId);
+  }
+
+  return getB2BInvoiceById(id, userId);
+};
+
+export const cancelB2BInvoice = async (id, userId) => {
+  const existing = await getB2BInvoiceById(id, userId);
+  if (!existing) return null;
+
+  if (existing.stockDeducted) {
+    await adjustCatalogStockForItems(userId, existing.items || [], +1);
+  }
+
+  if (isSupabaseEnabled()) {
+    await supabase
+      .from('b2b_invoices')
+      .update({ status: 'Cancelled', stock_deducted: 0, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .eq('user_id', userId);
+  } else {
+    db.prepare(`
+      UPDATE b2b_invoices
+      SET status = 'Cancelled', stock_deducted = 0, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND user_id = ?
+    `).run(id, userId);
+  }
+
+  return getB2BInvoiceById(id, userId);
+};
+
+export const deleteB2BInvoice = async (id, userId) => {
+  const existing = await getB2BInvoiceById(id, userId);
+  if (!existing) return { deleted: false };
+
+  if (existing.stockDeducted) {
+    await adjustCatalogStockForItems(userId, existing.items || [], +1);
+  }
+
+  if (isSupabaseEnabled()) {
+    await supabase.from('b2b_invoices').delete().eq('id', id).eq('user_id', userId);
+  } else {
+    db.prepare('DELETE FROM b2b_invoices WHERE id = ? AND user_id = ?').run(id, userId);
+  }
+
+  return { deleted: true };
+};
+
+// -------------------------------------------------------------
 // BACKUP & STATUS
 // -------------------------------------------------------------
 
@@ -1204,6 +1744,7 @@ export const getDatabaseStatus = async (userId) => {
   if (isSupabaseEnabled()) {
     const { count: prodCount } = await supabase.from('products').select('*', { count: 'exact', head: true }).eq('user_id', userId);
     const { count: repCount } = await supabase.from('z_reports').select('*', { count: 'exact', head: true }).eq('user_id', userId);
+    const { count: invCount } = await supabase.from('b2b_invoices').select('*', { count: 'exact', head: true }).eq('user_id', userId);
     const { data: revData } = await supabase.from('z_reports').select('net_sales').eq('user_id', userId);
     const totalRev = (revData || []).reduce((acc, r) => acc + (parseFloat(r.net_sales) || 0), 0);
 
@@ -1213,12 +1754,14 @@ export const getDatabaseStatus = async (userId) => {
       engine: 'Supabase Cloud PostgreSQL (Multi-Device Active)',
       totalProducts: prodCount || 0,
       totalZReports: repCount || 0,
+      totalB2BInvoices: invCount || 0,
       totalRevenue: totalRev,
       lastSynced: new Date().toISOString()
     };
   } else {
     const prodCount = db.prepare('SELECT COUNT(*) as count FROM products WHERE user_id = ?').get(userId).count;
     const repCount = db.prepare('SELECT COUNT(*) as count FROM z_reports WHERE user_id = ?').get(userId).count;
+    const invCount = db.prepare('SELECT COUNT(*) as count FROM b2b_invoices WHERE user_id = ?').get(userId).count;
     const totalRev = db.prepare('SELECT SUM(net_sales) as total FROM z_reports WHERE user_id = ?').get(userId).total || 0;
 
     return {
@@ -1227,6 +1770,7 @@ export const getDatabaseStatus = async (userId) => {
       engine: 'SQLite WAL (Local Database)',
       totalProducts: prodCount,
       totalZReports: repCount,
+      totalB2BInvoices: invCount,
       totalRevenue: totalRev,
       lastSynced: new Date().toISOString()
     };
@@ -1237,19 +1781,25 @@ export const exportBackupData = async (userId) => {
   const user = await getUserById(userId);
   const products = await getProducts(userId);
   const zReports = await getZReports(userId, null, 1000);
+  const b2bCustomers = await getB2BCustomers(userId);
+  const b2bInvoices = await getB2BInvoices(userId);
   return {
     app: 'RetailKhata',
-    version: '2.0.0',
+    version: '2.1.0',
     exportedAt: new Date().toISOString(),
     user,
     products,
-    zReports
+    zReports,
+    b2bCustomers,
+    b2bInvoices
   };
 };
 
 export const importBackupData = async (userId, backupData) => {
   let importedProducts = 0;
   let importedReports = 0;
+  let importedCustomers = 0;
+  let importedInvoices = 0;
 
   if (backupData.user) {
     await updateUserProfile(userId, backupData.user);
@@ -1303,7 +1853,37 @@ export const importBackupData = async (userId, backupData) => {
     }
   }
 
-  return { importedProducts, importedReports };
+  if (Array.isArray(backupData.b2bCustomers)) {
+    for (const c of backupData.b2bCustomers) {
+      await createB2BCustomer({
+        id: c.id || `b2bc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        userId,
+        businessName: c.businessName || c.business_name,
+        gstin: c.gstin,
+        stateCode: c.stateCode || c.state_code,
+        phone: c.phone,
+        email: c.email,
+        billingAddress: c.billingAddress || c.billing_address,
+        shippingAddress: c.shippingAddress || c.shipping_address,
+        notes: c.notes
+      });
+      importedCustomers++;
+    }
+  }
+
+  if (Array.isArray(backupData.b2bInvoices)) {
+    for (const inv of backupData.b2bInvoices) {
+      await saveB2BInvoice({
+        ...inv,
+        id: inv.id || `b2bi-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        userId,
+        deductStock: false // Do not double-deduct stock on backup restore
+      }, inv.items || []);
+      importedInvoices++;
+    }
+  }
+
+  return { importedProducts, importedReports, importedCustomers, importedInvoices };
 };
 
 export const bulkSync = async (userId, products = [], zReports = []) => {

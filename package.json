@@ -13,7 +13,7 @@
     "server": "node server/index.js",
     "start": "node server/index.js",
     "migrate:supabase": "node scripts/migrateToSupabase.js",
-    "test": "node scripts/test-excel-export.mjs && node scripts/test-quarterly-report.mjs"
+    "test": "node scripts/test-excel-export.mjs && node scripts/test-quarterly-report.mjs && node scripts/test-b2b-invoices.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",
@@ -26,6 +26,8 @@
     "dotenv": "^18.0.9",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.475.0",
     "motion": "^14.9.0",
     "postcss": "^8.4.49",

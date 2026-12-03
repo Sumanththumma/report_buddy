@@ -341,7 +341,14 @@ app.put('/api/auth/profile', requireAuth, async (req, res) => {
       currency, 
       geminiApiKey,
       geminiPreferredModel,
-      darkMode
+      darkMode,
+      bankName,
+      bankAccountNo,
+      bankIfsc,
+      bankBranch,
+      upiId,
+      invoiceTerms,
+      invoicePrefix
     } = req.body;
 
     const updatedUser = await dbAdapter.updateUserProfile(req.user.id, {
@@ -358,7 +365,14 @@ app.put('/api/auth/profile', requireAuth, async (req, res) => {
       currency: currency || null,
       gemini_api_key: geminiApiKey !== undefined ? geminiApiKey : null,
       gemini_preferred_model: geminiPreferredModel !== undefined ? geminiPreferredModel : null,
-      dark_mode: darkMode !== undefined ? (darkMode ? 1 : 0) : null
+      dark_mode: darkMode !== undefined ? (darkMode ? 1 : 0) : null,
+      bank_name: bankName !== undefined ? bankName : null,
+      bank_account_no: bankAccountNo !== undefined ? bankAccountNo : null,
+      bank_ifsc: bankIfsc !== undefined ? bankIfsc : null,
+      bank_branch: bankBranch !== undefined ? bankBranch : null,
+      upi_id: upiId !== undefined ? upiId : null,
+      invoice_terms: invoiceTerms !== undefined ? invoiceTerms : null,
+      invoice_prefix: invoicePrefix !== undefined ? invoicePrefix : null
     });
 
     res.json({ message: 'Store profile & personalization updated successfully', user: updatedUser });
@@ -573,6 +587,143 @@ app.post('/api/z-reports/restore/:date', requireAuth, async (req, res) => {
 });
 
 // -------------------------------------------------------------
+// B2B BUYERS (PARTIES) & GST TAX INVOICES ROUTES
+// -------------------------------------------------------------
+
+app.get('/api/b2b-customers', requireAuth, async (req, res) => {
+  try {
+    const customers = await dbAdapter.getB2BCustomers(req.user.id);
+    res.json({ customers });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch B2B customers: ' + err.message });
+  }
+});
+
+app.post('/api/b2b-customers', requireAuth, async (req, res) => {
+  try {
+    const { businessName, gstin, stateCode, phone, email, billingAddress, shippingAddress, notes } = req.body;
+    if (!businessName || !businessName.trim()) {
+      return res.status(400).json({ error: 'Business name is required.' });
+    }
+    const id = `b2bc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const customer = await dbAdapter.createB2BCustomer({
+      id,
+      userId: req.user.id,
+      businessName,
+      gstin,
+      stateCode,
+      phone,
+      email,
+      billingAddress,
+      shippingAddress,
+      notes
+    });
+    res.status(201).json({ customer });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to create B2B customer: ' + err.message });
+  }
+});
+
+app.put('/api/b2b-customers/:id', requireAuth, async (req, res) => {
+  try {
+    const customer = await dbAdapter.updateB2BCustomer(req.params.id, req.user.id, req.body);
+    if (!customer) return res.status(404).json({ error: 'Customer not found.' });
+    res.json({ customer });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update B2B customer: ' + err.message });
+  }
+});
+
+app.delete('/api/b2b-customers/:id', requireAuth, async (req, res) => {
+  try {
+    await dbAdapter.deleteB2BCustomer(req.params.id, req.user.id);
+    res.json({ message: 'B2B customer deleted successfully' });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete B2B customer: ' + err.message });
+  }
+});
+
+app.get('/api/b2b-invoices', requireAuth, async (req, res) => {
+  try {
+    const { month } = req.query;
+    const invoices = await dbAdapter.getB2BInvoices(req.user.id, month || null);
+    res.json({ invoices });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch B2B invoices: ' + err.message });
+  }
+});
+
+app.get('/api/b2b-invoices/:id', requireAuth, async (req, res) => {
+  try {
+    const invoice = await dbAdapter.getB2BInvoiceById(req.params.id, req.user.id);
+    if (!invoice) return res.status(404).json({ error: 'Invoice not found.' });
+    res.json({ invoice });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch B2B invoice: ' + err.message });
+  }
+});
+
+app.post('/api/b2b-invoices', requireAuth, async (req, res) => {
+  try {
+    const { invoiceNumber, invoiceDate, buyerName, items = [] } = req.body;
+    if (!invoiceNumber || !invoiceDate || !buyerName) {
+      return res.status(400).json({ error: 'Invoice number, invoice date, and buyer name are required.' });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'At least one line item is required.' });
+    }
+
+    const invoiceId = req.body.id || `b2bi-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const saved = await dbAdapter.saveB2BInvoice(
+      { ...req.body, id: invoiceId, userId: req.user.id },
+      items
+    );
+    const updatedProducts = await dbAdapter.getProducts(req.user.id);
+    res.status(201).json({
+      message: 'B2B invoice saved successfully',
+      invoice: saved,
+      products: updatedProducts
+    });
+  } catch (err) {
+    console.error('Error saving B2B invoice:', err);
+    const msg = err.message?.includes('UNIQUE') ? 'An invoice with this invoice number already exists.' : err.message;
+    res.status(err.message?.includes('UNIQUE') ? 409 : 500).json({ error: 'Failed to save B2B invoice: ' + msg });
+  }
+});
+
+app.put('/api/b2b-invoices/:id/payment', requireAuth, async (req, res) => {
+  try {
+    const updated = await dbAdapter.recordB2BInvoicePayment(req.params.id, req.user.id, req.body);
+    if (!updated) return res.status(404).json({ error: 'Invoice not found.' });
+    const updatedProducts = await dbAdapter.getProducts(req.user.id);
+    res.json({ message: 'Payment recorded successfully', invoice: updated, products: updatedProducts });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/b2b-invoices/:id/cancel', requireAuth, async (req, res) => {
+  try {
+    const cancelled = await dbAdapter.cancelB2BInvoice(req.params.id, req.user.id);
+    if (!cancelled) return res.status(404).json({ error: 'Invoice not found.' });
+    const updatedProducts = await dbAdapter.getProducts(req.user.id);
+    res.json({ message: 'Invoice cancelled and stock restored', invoice: cancelled, products: updatedProducts });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to cancel invoice: ' + err.message });
+  }
+});
+
+app.delete('/api/b2b-invoices/:id', requireAuth, async (req, res) => {
+  try {
+    await dbAdapter.deleteB2BInvoice(req.params.id, req.user.id);
+    const updatedProducts = await dbAdapter.getProducts(req.user.id);
+    res.json({ message: 'Invoice deleted successfully', products: updatedProducts });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete invoice: ' + err.message });
+  }
+});
+
+// -------------------------------------------------------------
 // BACKUP, PERSISTENCE & DATA PORTABILITY ROUTES
 // -------------------------------------------------------------
 
@@ -593,7 +744,7 @@ app.get('/api/backup/export', requireAuth, async (req, res) => {
 app.post('/api/backup/import', requireAuth, async (req, res) => {
   try {
     const backupData = req.body;
-    if (!backupData || (!backupData.products && !backupData.zReports)) {
+    if (!backupData || (!backupData.products && !backupData.zReports && !backupData.b2bInvoices && !backupData.b2bCustomers)) {
       return res.status(400).json({ error: 'Invalid backup file format.' });
     }
     const result = await dbAdapter.importBackupData(req.user.id, backupData);

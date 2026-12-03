@@ -83,12 +83,13 @@ export const getHsnDescription = (hsn, fallbackName = 'Outward Supply') => {
 };
 
 /**
- * Calculates GSTR-1 Table 12, Table 7, Tender Reconciliation,
- * and Smart Health Check metrics for a given list of Z-Reports.
+ * Calculates GSTR-1 Table 4 (B2B), Table 12 (HSN), Table 7 (B2C), Tender Reconciliation,
+ * and Smart Health Check metrics for a given list of Z-Reports and issued B2B Invoices.
  */
-export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
+export const calculateMonthlyGST = (reports = [], shopProfile = {}, b2bInvoices = []) => {
   const table12Map = new Map();
   const table7Map = new Map();
+  const table4 = [];
 
   // Initialize standard GST rate slabs for Table 7 (0%, 5%, 12%, 18%, 28%)
   const standardRates = [0, 5, 12, 18, 28];
@@ -110,7 +111,19 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
   let totalTaxableValue = 0;
   let totalCGST = 0;
   let totalSGST = 0;
+  let totalIGST = 0;
   let totalItemsSold = 0;
+
+  let b2cGross = 0;
+  let b2cTaxable = 0;
+  let b2cCGST = 0;
+  let b2cSGST = 0;
+
+  let b2bGross = 0;
+  let b2bTaxable = 0;
+  let b2bCGST = 0;
+  let b2bSGST = 0;
+  let b2bIGST = 0;
 
   let totalCash = 0;
   let totalUpi = 0;
@@ -135,6 +148,7 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
     totalCard += cardVal;
 
     totalGrossTurnover += reportGross;
+    b2cGross += reportGross;
     totalNetTurnover += parseFloat(report.netSales) || 0;
     totalDiscounts += parseFloat(report.discount) || 0;
     totalItemsSold += parseInt(report.totalItemsSold, 10) || 0;
@@ -179,6 +193,9 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
       totalTaxableValue += taxable;
       totalCGST += cgst;
       totalSGST += sgst;
+      b2cTaxable += taxable;
+      b2cCGST += cgst;
+      b2cSGST += sgst;
 
       // Decision 4: Group Table 12 by statutory 4-digit HSN code + tax rate
       const statHsn = cleanHsn.length >= 4 ? cleanHsn.substring(0, 4) : cleanHsn;
@@ -270,6 +287,9 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
       totalTaxableValue += diffTaxable;
       totalCGST += diffCgst;
       totalSGST += diffSgst;
+      b2cTaxable += diffTaxable;
+      b2cCGST += diffCgst;
+      b2cSGST += diffSgst;
 
       // Table 12 entry under statutory HSN 5208
       const t12Key = `${primaryHsn}_${defaultRate}`;
@@ -347,6 +367,137 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
     }
   });
 
+  // Merge issued B2B Invoices into GSTR-1 Table 4 (B2B) and Table 12 (HSN Summary)
+  const activeB2BInvoices = (b2bInvoices || []).filter(
+    inv => inv && inv.status !== 'Draft' && inv.status !== 'Cancelled'
+  );
+
+  activeB2BInvoices.forEach(inv => {
+    const invGrand = parseFloat(inv.grandTotal) || 0;
+    const invTaxable = parseFloat(inv.subtotalTaxable) || 0;
+    const invCgst = parseFloat(inv.cgstTotal) || 0;
+    const invSgst = parseFloat(inv.sgstTotal) || 0;
+    const invIgst = parseFloat(inv.igstTotal) || 0;
+    const invTax = invCgst + invSgst + invIgst;
+
+    totalGrossTurnover += invGrand;
+    totalNetTurnover += invGrand;
+    totalDiscounts += parseFloat(inv.discountTotal) || 0;
+    totalTaxableValue += invTaxable;
+    totalCGST += invCgst;
+    totalSGST += invSgst;
+    totalIGST += invIgst;
+
+    b2bGross += invGrand;
+    b2bTaxable += invTaxable;
+    b2bCGST += invCgst;
+    b2bSGST += invSgst;
+    b2bIGST += invIgst;
+
+    table4.push({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      invoiceDate: inv.invoiceDate,
+      buyerName: inv.buyerName,
+      buyerGstin: inv.buyerGstin || 'Unregistered',
+      placeOfSupply: inv.placeOfSupply || getStateFromGstin(inv.buyerGstin || shopProfile.gstin),
+      supplyType: inv.supplyType || 'INTRA',
+      taxableValue: invTaxable,
+      cgst: invCgst,
+      sgst: invSgst,
+      igst: invIgst,
+      totalTax: invTax,
+      grandTotal: invGrand,
+      status: inv.status
+    });
+
+    (inv.items || []).forEach(item => {
+      const rawName = (item.productName || 'Item').trim();
+      const rawHsn = (item.hsnCode || '').toString().trim();
+      const isMissing = !rawHsn || rawHsn === '999999' || rawHsn.length < 4;
+      const cleanHsn = isMissing ? '999999' : rawHsn;
+      if (isMissing) {
+        missingHsnItems.push({
+          date: inv.invoiceDate,
+          reportId: inv.id,
+          productName: `${rawName} (Inv ${inv.invoiceNumber})`,
+          currentHsn: rawHsn || 'Empty'
+        });
+      }
+
+      const qty = parseFloat(item.quantity) || 0;
+      const lineGross = parseFloat(item.lineTotal) || 0;
+      const taxable = parseFloat(item.taxableValue) || 0;
+      const cgst = parseFloat(item.cgstAmount) || 0;
+      const sgst = parseFloat(item.sgstAmount) || 0;
+      const igst = parseFloat(item.igstAmount) || 0;
+      const tax = cgst + sgst + igst;
+      const rate = parseFloat(item.taxRate) || 0;
+      const unit = (item.unit || 'pcs').trim().toLowerCase();
+
+      totalItemsSold += qty;
+
+      const statHsn = cleanHsn.length >= 4 ? cleanHsn.substring(0, 4) : cleanHsn;
+      const t12Key = `${statHsn}_${rate}`;
+      if (!table12Map.has(t12Key)) {
+        table12Map.set(t12Key, {
+          hsnCode: statHsn,
+          description: getHsnDescription(statHsn, rawName),
+          uqc: getUQC(unit),
+          unit,
+          rate,
+          cgstRate: rate / 2,
+          sgstRate: rate / 2,
+          totalQty: 0,
+          totalValue: 0,
+          taxableValue: 0,
+          cgst: 0,
+          sgst: 0,
+          igst: 0,
+          totalTax: 0,
+          isMissingHsn: isMissing,
+          itemMap: new Map()
+        });
+      }
+      const t12Row = table12Map.get(t12Key);
+      t12Row.totalQty += qty;
+      t12Row.totalValue += lineGross;
+      t12Row.taxableValue += taxable;
+      t12Row.cgst += cgst;
+      t12Row.sgst += sgst;
+      t12Row.igst += igst;
+      t12Row.totalTax += tax;
+
+      const itemKey = `b2b_${rawName.toLowerCase()}_${unit}_${rate}`;
+      if (!t12Row.itemMap.has(itemKey)) {
+        t12Row.itemMap.set(itemKey, {
+          productName: `${rawName} (B2B)`,
+          unit,
+          uqc: getUQC(unit),
+          rate,
+          cgstRate: rate / 2,
+          sgstRate: rate / 2,
+          qty: 0,
+          gross: 0,
+          taxable: 0,
+          cgst: 0,
+          sgst: 0,
+          igst: 0,
+          totalTax: 0,
+          isB2B: true
+        });
+      }
+      const pVar = t12Row.itemMap.get(itemKey);
+      pVar.qty += qty;
+      pVar.gross += lineGross;
+      pVar.taxable += taxable;
+      pVar.cgst += cgst;
+      pVar.sgst += sgst;
+      pVar.igst += igst;
+      pVar.totalTax += tax;
+    });
+  });
+
   // Convert maps to sorted arrays
   const table12 = Array.from(table12Map.values()).map(row => ({
     ...row,
@@ -355,8 +506,9 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
   const table7 = Array.from(table7Map.values())
     .filter(row => row.totalValue > 0 || standardRates.includes(row.rate))
     .sort((a, b) => a.rate - b.rate);
+  table4.sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate));
 
-  const totalGSTLiability = totalCGST + totalSGST;
+  const totalGSTLiability = totalCGST + totalSGST + totalIGST;
 
   return {
     turnover: {
@@ -367,7 +519,24 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
       totalGST: totalGSTLiability,
       cgst: totalCGST,
       sgst: totalSGST,
+      igst: totalIGST,
       totalItemsSold
+    },
+    b2cTurnover: {
+      grossSales: b2cGross,
+      taxableValue: b2cTaxable,
+      cgst: b2cCGST,
+      sgst: b2cSGST,
+      totalGST: b2cCGST + b2cSGST
+    },
+    b2bTurnover: {
+      invoiceCount: table4.length,
+      grossSales: b2bGross,
+      taxableValue: b2bTaxable,
+      cgst: b2bCGST,
+      sgst: b2bSGST,
+      igst: b2bIGST,
+      totalGST: b2bCGST + b2bSGST + b2bIGST
     },
     tenders: {
       cash: totalCash,
@@ -375,6 +544,7 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}) => {
       card: totalCard,
       totalTendered: totalCash + totalUpi + totalCard
     },
+    table4,
     table12,
     table7,
     healthCheck: {
@@ -417,25 +587,30 @@ export const generateWhatsAppCAMessage = (monthStr, gstData, shopProfile) => {
   text += `⏰ *GSTR-1 Due Date:* ${dueDate}\n`;
   text += `━━━━━━━━━━━━━━━━━━━━━\n`;
   text += `💰 *Gross Sales:* ${currency}${t.grossSales.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
+  if ((gstData.b2bTurnover?.invoiceCount || 0) > 0) {
+    text += `🏢 *B2B Invoices (${gstData.b2bTurnover.invoiceCount}):* ${currency}${gstData.b2bTurnover.grossSales.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
+  }
   if (t.discounts > 0) {
     text += `📉 *Discounts:* ${currency}${t.discounts.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
   }
   text += `💎 *Taxable Turnover:* ${currency}${t.taxableValue.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n\n`;
 
-  text += `🏛️ *TAX LIABILITY (Split 50% CGST + 50% SGST):*\n`;
+  text += `🏛️ *TAX LIABILITY:*\n`;
   text += `  • CGST (Central): ${currency}${t.cgst.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
   text += `  • SGST (State): ${currency}${t.sgst.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
-  text += `  • *Total GST Payable:* ${currency}${t.totalGST.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
-  text += `  _(Note: 5% tax = 2.5% CGST + 2.5% SGST; 18% tax = 9% CGST + 9% SGST)_\n\n`;
+  if ((t.igst || 0) > 0) {
+    text += `  • IGST (Inter-State): ${currency}${t.igst.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
+  }
+  text += `  • *Total GST Payable:* ${currency}${t.totalGST.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n\n`;
 
-  text += `💵 *PAYMENT MODES:*\n`;
+  text += `💵 *B2C PAYMENT MODES:*\n`;
   text += `  • Cash: ${currency}${pay.cash.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
   text += `  • UPI / QR: ${currency}${pay.upi.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n`;
   text += `  • Card / POS: ${currency}${pay.card.toLocaleString('en-IN', { maximumFractionDigits: 2 })}\n\n`;
 
   text += `📦 *GSTR-1 TABLE 12 (HSN BREAKDOWN):*\n`;
   (gstData.table12 || []).slice(0, 8).forEach(row => {
-    text += `  • HSN ${row.hsnCode}: ${row.totalQty} ${row.unit} | Gross: ${currency}${row.totalValue.toFixed(2)} | Taxable: ${currency}${row.taxableValue.toFixed(2)} | GST ${row.rate}% (${row.cgstRate}%+${row.sgstRate}%): ${currency}${row.totalTax.toFixed(2)}\n`;
+    text += `  • HSN ${row.hsnCode}: ${row.totalQty} ${row.unit} | Gross: ${currency}${row.totalValue.toFixed(2)} | Taxable: ${currency}${row.taxableValue.toFixed(2)} | GST ${row.rate}%: ${currency}${row.totalTax.toFixed(2)}\n`;
   });
 
   if ((gstData.table12 || []).length > 8) {
@@ -443,7 +618,7 @@ export const generateWhatsAppCAMessage = (monthStr, gstData, shopProfile) => {
   }
 
   text += `━━━━━━━━━━━━━━━━━━━━━\n`;
-  text += `_Please find the detailed GSTR-1 Excel/CSV attached for filing. Sent via Report Buddy._`;
+  text += `_Please find the detailed GSTR-1 Excel/CSV attached for filing. Sent via RetailKhata._`;
 
   return text;
 };
@@ -460,12 +635,13 @@ export const generateGSTR1CSV = (monthStr, gstData, shopProfile) => {
   csv += `GSTIN,"${shopProfile.gstin || ''}"\n`;
   csv += `State / Place of Supply,"${pos}"\n`;
   csv += `Due Date,"${getGSTR1DueDate(monthStr)}"\n`;
-  csv += `Tax Note,"Standard 5% GST represents 2.5% CGST + 2.5% SGST"\n\n`;
+  csv += `Tax Note,"Standard 5% GST represents 2.5% CGST + 2.5% SGST (or 5% IGST Inter-State)"\n\n`;
 
   csv += `=== SUMMARY METRICS ===\n`;
   csv += `Gross Turnover,${gstData.turnover.grossSales.toFixed(2)}\n`;
   csv += `Discounts,${gstData.turnover.discounts.toFixed(2)}\n`;
   csv += `Taxable Turnover,${gstData.turnover.taxableValue.toFixed(2)}\n`;
+  csv += `Integrated Tax (IGST),${(gstData.turnover.igst || 0).toFixed(2)}\n`;
   csv += `Central Tax (CGST),${gstData.turnover.cgst.toFixed(2)}\n`;
   csv += `State Tax (SGST),${gstData.turnover.sgst.toFixed(2)}\n`;
   csv += `Total GST Liability,${gstData.turnover.totalGST.toFixed(2)}\n`;
@@ -474,10 +650,19 @@ export const generateGSTR1CSV = (monthStr, gstData, shopProfile) => {
   csv += `UPI Tender,${gstData.tenders.upi.toFixed(2)}\n`;
   csv += `Card Tender,${gstData.tenders.card.toFixed(2)}\n\n`;
 
+  if ((gstData.table4 || []).length > 0) {
+    csv += `=== GSTR-1 TABLE 4: B2B SUPPLIES (TAX INVOICES) ===\n`;
+    csv += `GSTIN/UIN of Recipient,Receiver Name,Invoice Number,Invoice Date,Place of Supply,Supply Type,Taxable Value,Integrated Tax (IGST),Central Tax (CGST),State Tax (SGST),Invoice Value,Status\n`;
+    gstData.table4.forEach(row => {
+      csv += `"${row.buyerGstin}","${(row.buyerName || '').replace(/"/g, '""')}","${row.invoiceNumber}","${row.invoiceDate}","${row.placeOfSupply}","${row.supplyType === 'INTER' ? 'Inter-State' : 'Intra-State'}",${row.taxableValue.toFixed(2)},${row.igst.toFixed(2)},${row.cgst.toFixed(2)},${row.sgst.toFixed(2)},${row.grandTotal.toFixed(2)},"${row.status}"\n`;
+    });
+    csv += `\n`;
+  }
+
   csv += `=== GSTR-1 TABLE 12: HSN-WISE SUMMARY OF OUTWARD SUPPLIES ===\n`;
   csv += `HSN Code,Description,UQC (Unit),Total Quantity,Total Value,Taxable Value,Integrated Tax (IGST),Central Tax (CGST),State Tax (SGST),Total Tax,Total GST Rate (%),CGST Rate (%),SGST Rate (%)\n`;
   gstData.table12.forEach(row => {
-    csv += `"${row.hsnCode}","${(row.description || '').replace(/"/g, '""')}","${row.uqc}",${row.totalQty},${row.totalValue.toFixed(2)},${row.taxableValue.toFixed(2)},0.00,${row.cgst.toFixed(2)},${row.sgst.toFixed(2)},${row.totalTax.toFixed(2)},${row.rate}%,${row.cgstRate}%,${row.sgstRate}%\n`;
+    csv += `"${row.hsnCode}","${(row.description || '').replace(/"/g, '""')}","${row.uqc}",${row.totalQty},${row.totalValue.toFixed(2)},${row.taxableValue.toFixed(2)},${(row.igst || 0).toFixed(2)},${row.cgst.toFixed(2)},${row.sgst.toFixed(2)},${row.totalTax.toFixed(2)},${row.rate}%,${row.cgstRate}%,${row.sgstRate}%\n`;
   });
   csv += `\n`;
 

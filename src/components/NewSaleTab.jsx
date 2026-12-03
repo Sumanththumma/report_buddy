@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { ModalPortal } from './ModalPortal';
 import { 
   Plus, 
   Trash2, 
@@ -416,9 +417,13 @@ export const NewSaleTab = () => {
       </div>
 
       {/* Success Modal / Receipt Preview */}
-      {isSuccessModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+      <ModalPortal
+        isOpen={Boolean(isSuccessModal)}
+        onClose={resetForm}
+        backdropClassName="bg-black/60 backdrop-blur-sm"
+      >
+        {isSuccessModal && (
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl animate-scale-up">
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
               <Check className="w-7 h-7 stroke-[2.5]" />
             </div>
@@ -470,8 +475,8 @@ export const NewSaleTab = () => {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
     </div>
   );
 };
