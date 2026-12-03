@@ -1,8 +1,9 @@
 /**
  * Service to parse retail invoices and End-Of-Day (EOD) Z-Reports using Google Gemini
- * Supports modern Gemini 2.5 Flash, 2.0 Flash, 1.5 Flash, automatic model discovery,
- * multi-version failover, and smart heuristic fallback parsing.
+ * Supports modern Gemini 2.5 Flash, 2.0 Flash, automatic model discovery,
+ * multi-version failover, deterministic extraction, and smart heuristic fallback parsing.
  */
+import { parseDecimalQty } from '../utils/productMatcher.js';
 
 export const sanitizeKey = (k) => {
   if (!k) return '';
@@ -120,15 +121,15 @@ export const parseReceiptWithSmartHeuristic = (text = '', catalogProducts = [], 
   const taxMatch = text.match(/(?:tax|gst|vat)[:\s]*₹?\$?([0-9,]+(?:\.\d+)?)/i);
   if (taxMatch) taxTotal = parseFloat(taxMatch[1].replace(/,/g, '')) || 0;
 
-  // Extract line items
+  // Extract line items (supports integer & decimal quantities like 18.5 mtr, 0.8 mtr, 2.5 kg)
   for (const line of lines) {
-    const itemMatch = line.match(/(?:^|\d+[.)\s]+)(.+?)(?:\s*\(HSN:?\s*(\d+)\))?[:\s-]+(\d+)\s*(?:pcs|kg|mtr|unit|pack|bag|jar)?\s*[@*]\s*₹?\$?([0-9,]+(?:\.\d+)?)/i);
+    const itemMatch = line.match(/(?:^|\d+[.)\s]+)(.+?)(?:\s*\(HSN:?\s*(\d+)\))?[:\s-]+(\d+(?:\.\d+)?)\s*(?:pcs|pc|mtr|mtrs|m|kg|gm|ltr|l|unit|units|pack|pkt|bag|jar|roll|pair)?\s*[@*x]\s*₹?\$?([0-9,]+(?:\.\d+)?)/i);
     if (itemMatch) {
       let name = itemMatch[1].replace(/^[-*•\d.)\s]+/, '').trim();
       let hsn = itemMatch[2] || '999999';
-      const qty = parseInt(itemMatch[3]) || 1;
+      const qty = parseDecimalQty(itemMatch[3], 1);
       const rate = parseFloat(itemMatch[4].replace(/,/g, '')) || 0;
-      const lineTotal = Math.round(qty * rate);
+      const lineTotal = Math.round(qty * rate * 100) / 100;
 
       // Match against known catalog if available
       const matched = (catalogProducts || []).find(p => 
@@ -165,7 +166,7 @@ export const parseReceiptWithSmartHeuristic = (text = '', catalogProducts = [], 
     closingTime: '21:30',
     storeName: 'Retail Store',
     registerId: 'POS-01',
-    totalItemsSold: items.reduce((acc, i) => acc + i.quantity, 0) || (items.length > 0 ? items.length : 1),
+    totalItemsSold: Math.round((items.reduce((acc, i) => acc + parseDecimalQty(i.quantity, 0), 0) || (items.length > 0 ? items.length : 1)) * 1000) / 1000,
     grossSales: grossSales || 0,
     discount: discount || 0,
     netSales: netSales || grossSales || 0,
@@ -214,50 +215,52 @@ export const extractZReportWithGemini = async ({
   }
 
   const promptText = `
-You are an expert retail accounting AI specializing in analyzing POS End-Of-Day (EOD) Z-Reports, daily closing balance slips, and thermal cash register receipts.
+You are an expert retail accounting AI specializing in analyzing:
+1. Printed POS thermal End-Of-Day (EOD) Z-Reports and item-wise daily summary slips
+2. Handwritten paper slips and khata register pages
+3. Individual customer bills and retail invoices
 
 CURRENT STORE PRODUCT CATALOG (REFERENCE GUIDE):
-Use this store catalog as a guide to:
-- Resolve noisy OCR, camera blur, angled perspectives, abbreviations, and truncated item descriptions (e.g. "Bls Pc" -> "Blouse Piece").
-- Match correct official Indian GST HSN/SAC codes and standard units (pcs, mtr, kg, gm, etc.).
-- Identify whether an item on the receipt is already in the store catalog or is a brand-new product.
+Use this store catalog to:
+- Resolve noisy OCR, camera blur, angled perspectives, handwriting abbreviations, and truncated item descriptions (e.g., "Bls Pc" -> "Blouse Piece", "CAMRICH SNS520831" -> "CAMRIC").
+- Match exact catalog names, Indian GST HSN/SAC codes, units (pcs, mtr, kg, gm, roll, pair), and authoritative Ref Rate.
+- Identify whether an item is already in the store catalog ("isNewProduct": false) or is genuinely new ("isNewProduct": true).
 
 STORE CATALOG:
 ${catalogGuide}
 
-${targetDate ? `TARGET SALES DATE CONTEXT: The user requested to log this report for date: ${targetDate}. If the receipt shows a clear printed sales date, extract that printed date. If the date is missing, blurry, or matches, use "${targetDate}".` : ''}
+${targetDate ? `TARGET SALES DATE CONTEXT: The user requested to log this report for date: ${targetDate}. If the document shows a clear printed/written sales date, extract that date. Otherwise use "${targetDate}".` : ''}
 
-CRITICAL EXTRACTION MANDATES:
-1. MANDATORY ITEM EXTRACTION:
-   - Thermal Z-reports and daily slips typically list products sold in tables, department summaries, PLU blocks, or line item sections (e.g., "DEPARTMENT SALES", "PLU SALES", "COMMODITIES", "ITEM SALES", "DAILY SUMMARY").
-   - YOU MUST READ EVERY ROW, ITEM, COMMODITY, OR PLU SOLD AND POPULATE THE "items" ARRAY.
-   - DO NOT LEAVE THE "items" ARRAY EMPTY! If there are products or commodities listed on this receipt, extract each one with its quantity, unit, unit rate, line total, and HSN code.
-   - If quantities or rates are visible, extract them precisely. If quantity is omitted on a line item, default to 1.
-2. FINANCIAL TOTALS RECONCILIATION:
-   - Extract Gross daily sales, Net daily sales, GST/Tax total, discounts, and payment methods (Cash, UPI/QR, Card/POS).
-   - Verify that Gross Sales equals or approximates the sum of line totals minus discounts.
-3. HSN / SAC CODES:
-   - Extract the 4, 6, or 8 digit HSN code from the bill if printed.
-   - If missing on the bill, match the item to the STORE CATALOG above and use its HSN code.
-   - If not in catalog, infer the standard Indian GST HSN code (e.g. 5208 for cotton textiles, 6204 for dresses/kurtis, 8518 for audio electronics, 8544 for cables, 1006 for rice, etc.).
-4. NEW PRODUCT DISCOVERY FLAG:
-   - For every item in "items", set "isNewProduct": true if the product is NOT found in the STORE CATALOG above.
-   - Set "isNewProduct": false if it matches an existing catalog item.
-5. GST TAX RATE RULES (INDIAN GST COMPLIANCE):
-   - A 5% GST rate represents a TOTAL GST of 5% (split 50/50 into 2.5% Central CGST + 2.5% State SGST). It is NEVER 5% + 5%.
-   - Similarly, 12% is total (6% CGST + 6% SGST), 18% is total (9% CGST + 9% SGST), 0% is exempt.
-   - For fabrics, textiles, matching materials (fall, rubia, cotton), the standard rate is 5%.
-   - In the JSON output, "taxRate" MUST be the TOTAL percentage (e.g. 5, 12, 18, 0).
+CRITICAL EXTRACTION & CONSISTENCY MANDATES:
+1. MANDATORY ITEM EXTRACTION & COLUMN SEPARATION:
+   - Read EVERY product row, commodity, or PLU line into "items". Never leave "items" empty when items are visible.
+   - Carefully separate Qty, Rate (unitPrice), and Amount (lineTotal) columns — do NOT confuse serial numbers, HSN codes, or line totals with quantities or unit rates.
+2. DECIMAL QUANTITIES FOR FABRICS & WEIGHTS (CRITICAL):
+   - Items measured in meters/weights (unit: mtr, m, kg, gm, ltr) VERY OFTEN have decimal quantities such as 0.3, 0.8, 1.5, 1.8, 5.75, 18.5, 39.65.
+   - NEVER round or truncate a decimal quantity to an integer! Output exact decimals (e.g., 18.5, 0.3).
+   - If the document only prints the item name and Line Total (without printing Qty explicitly) and the item matches a catalog product with a Ref Rate > 0, compute quantity = round(lineTotal / Ref Rate, 2) and use Ref Rate as unitPrice.
+   - Only default quantity to 1 when both quantity and lineTotal-based derivation are impossible.
+3. PRICE & MATH CONSISTENCY:
+   - Always check: quantity * unitPrice ≈ lineTotal.
+   - If the document is blurry on Rate or Qty, use the catalog Ref Rate to verify which column is Qty vs Rate.
+   - If the document clearly prints a different unit rate than Ref Rate, extract the printed unitPrice and printed lineTotal accurately so the review screen can flag the variance.
+   - Verify Gross Sales approximates the sum of lineTotals, and Net Sales = Gross Sales - Discount.
+4. HSN / SAC CODES & INDIAN GST RATES:
+   - Extract 4, 6, or 8 digit HSN from the bill if printed; otherwise use the matched catalog item's HSN, or infer standard Indian GST HSN (e.g. 5208 cotton textiles, 5407 synthetic fabrics/falls, 5810 embroidery/lace, 6204 apparel/petticoats).
+   - "taxRate" MUST be the TOTAL GST percentage (e.g. 5 for 2.5% CGST + 2.5% SGST, 12, 18, 0).
+5. NEW PRODUCT DISCOVERY FLAG:
+   - Set "isNewProduct": false if matched to a catalog item (even via abbreviation/code); true only if genuinely absent from STORE CATALOG.
 
 Return ONLY a raw, valid JSON object matching this exact schema:
 {
   "reportType": "z_report",
+  "documentType": "thermal_z_report | handwritten_slip | individual_bill",
   "reportNumber": "string (e.g. Z-0048 or auto-generated from date)",
   "date": "YYYY-MM-DD",
   "closingTime": "HH:MM (e.g. 21:30)",
   "storeName": "string",
   "registerId": "string (e.g. POS-01)",
-  "totalItemsSold": number (total units of all products sold),
+  "totalItemsSold": number (sum of all item quantities, decimal-safe),
   "grossSales": number,
   "discount": number,
   "netSales": number,
@@ -269,13 +272,13 @@ Return ONLY a raw, valid JSON object matching this exact schema:
   },
   "items": [
     {
-      "productName": "Clean and exact name of product",
+      "productName": "Clean name (matched catalog name if applicable)",
       "hsnCode": "4, 6, or 8 digit HSN/SAC code",
       "quantity": number,
-      "unit": "pcs | mtr | kg | gm | pkt | box | pair | set",
+      "unit": "pcs | mtr | kg | gm | pkt | box | pair | set | roll",
       "unitPrice": number,
       "lineTotal": number,
-      "taxRate": number (total rate e.g. 5 for 2.5% CGST + 2.5% SGST),
+      "taxRate": number,
       "isNewProduct": boolean
     }
   ]
@@ -303,30 +306,26 @@ Strict Rules:
     throw new Error('No image or text provided to analyze.');
   }
 
-  // Universal payload without systemInstruction (which causes errors on v1)
-  const universalPayload = {
-    contents: [
-      {
-        parts
-      }
-    ]
+  const basePayload = {
+    contents: [{ parts }],
+    generationConfig: {
+      temperature: 0,
+      topP: 0.1
+    }
   };
 
   // Step 1: Detect available models directly for this key
   let modelsToTry = [...CANDIDATE_MODELS];
-  let discoverySucceeded = false;
 
   try {
     const discovery = await fetchAvailableModels(apiKey);
     if (discovery.success && discovery.models && discovery.models.length > 0) {
-      discoverySucceeded = true;
-      // Filter out deprecated models like gemini-1.5-flash
+      // Filter out retired 1.5-flash only
       const detected = discovery.models
-        .filter(m => m !== 'gemini-1.5-flash' && m !== 'gemini-2.5-flash')
+        .filter(m => m !== 'gemini-1.5-flash')
         .filter(m => m.includes('flash') || m.includes('pro') || m.includes('gemini'));
 
       if (detected.length > 0) {
-        // Prioritize models that actually exist on user's account (flash first)
         const flashFirst = [
           ...detected.filter(m => m.includes('flash')),
           ...detected.filter(m => !m.includes('flash'))
@@ -338,10 +337,8 @@ Strict Rules:
     console.warn('Model discovery skipped:', discErr.message);
   }
 
-  // Sanitize candidate list to exclude deprecated models
-  modelsToTry = modelsToTry.filter(m => m !== 'gemini-1.5-flash' && m !== 'gemini-2.5-flash');
+  modelsToTry = modelsToTry.filter(m => m !== 'gemini-1.5-flash');
 
-  // If user selected a specific model in settings (other than deprecated gemini-1.5-flash)
   if (preferredModel && preferredModel.trim() && preferredModel !== 'auto' && preferredModel !== 'gemini-1.5-flash') {
     modelsToTry = [preferredModel.trim(), ...modelsToTry.filter(m => m !== preferredModel.trim())];
   }
@@ -355,11 +352,20 @@ Strict Rules:
     for (const apiVersion of apiVersions) {
       try {
         const url = `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${apiKey}`;
+        const requestBody = apiVersion === 'v1beta'
+          ? {
+              ...basePayload,
+              generationConfig: {
+                ...basePayload.generationConfig,
+                responseMimeType: 'application/json'
+              }
+            }
+          : basePayload;
 
         const response = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(universalPayload)
+          body: JSON.stringify(requestBody)
         });
 
         if (!response.ok) {

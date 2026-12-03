@@ -26,6 +26,7 @@ import {
 import { GSTFilingView } from './GSTFilingView';
 import { QuarterlyReportView } from './QuarterlyReportView';
 import { getAvailableQuarters, getQuarterFromMonth } from '../utils/quarterlyReport';
+import { normalizeAliasKey, parseDecimalQty, roundQty } from '../utils/productMatcher';
 
 export const MonthlyAnalyticsTab = () => {
   const { 
@@ -109,7 +110,7 @@ export const MonthlyAnalyticsTab = () => {
   const totalGross = monthReports.reduce((acc, r) => acc + (parseFloat(r.grossSales) || 0), 0);
   const totalNet = monthReports.reduce((acc, r) => acc + (parseFloat(r.netSales) || 0), 0);
   const totalTax = monthReports.reduce((acc, r) => acc + (parseFloat(r.taxTotal) || 0), 0);
-  const totalUnits = monthReports.reduce((acc, r) => acc + (parseInt(r.totalItemsSold) || 0), 0);
+  const totalUnits = roundQty(monthReports.reduce((acc, r) => acc + parseDecimalQty(r.totalItemsSold, 0), 0));
   const avgDailySales = monthReports.length > 0 ? Math.round(totalNet / monthReports.length) : 0;
 
   // Best day identification
@@ -130,26 +131,43 @@ export const MonthlyAnalyticsTab = () => {
   const upiPercent = Math.round((totalUpi / totalPayments) * 100);
   const cardPercent = Math.max(0, 100 - (cashPercent + upiPercent));
 
-  // Product sales aggregation
+  // Product sales aggregation (with catalog rate reference & historical price variance detection)
+  const catalogById = new Map((products || []).map(p => [p.id, p]));
+  const catalogByName = new Map((products || []).map(p => [normalizeAliasKey(p.name), p]));
+
   const productSalesMap = {};
   monthReports.forEach(r => {
     if (r.items && Array.isArray(r.items)) {
       r.items.forEach(i => {
         const prodName = (i.productName || i.name || 'Item').trim();
-        const key = prodName.toLowerCase();
+        const key = i.productId ? `id:${i.productId}` : normalizeAliasKey(prodName);
+        const catProd = (i.productId && catalogById.get(i.productId)) || catalogByName.get(normalizeAliasKey(prodName));
+        const qty = parseDecimalQty(i.quantity ?? i.qty, 1);
+        const rev = parseFloat(i.lineTotal || i.total) || 0;
+        const uPrice = parseFloat(i.unitPrice || i.price) || 0;
+
         if (!productSalesMap[key]) {
           productSalesMap[key] = {
-            productName: prodName,
-            hsnCode: i.hsnCode || i.hsn || '999999',
-            unit: i.unit || 'pcs',
-            unitPrice: parseFloat(i.unitPrice || i.price) || 0,
+            productName: catProd?.name || prodName,
+            hsnCode: catProd?.hsnCode || i.hsnCode || i.hsn || '999999',
+            unit: catProd?.unit || i.unit || 'pcs',
+            catalogPrice: catProd ? parseFloat(catProd.price) : null,
+            unitPrice: uPrice,
+            minPrice: uPrice,
+            maxPrice: uPrice,
             quantity: 0,
             revenue: 0,
-            taxRate: parseFloat(i.taxRate) || 18
+            taxRate: catProd?.taxRate ?? (parseFloat(i.taxRate) || 5)
           };
         }
-        productSalesMap[key].quantity += (parseInt(i.quantity || i.qty) || 1);
-        productSalesMap[key].revenue += (parseFloat(i.lineTotal || i.total) || 0);
+        const entry = productSalesMap[key];
+        entry.quantity = roundQty(entry.quantity + qty);
+        entry.revenue += rev;
+        if (uPrice > 0) {
+          entry.minPrice = entry.minPrice > 0 ? Math.min(entry.minPrice, uPrice) : uPrice;
+          entry.maxPrice = Math.max(entry.maxPrice, uPrice);
+        }
+        entry.unitPrice = entry.quantity > 0 ? Math.round((entry.revenue / entry.quantity) * 100) / 100 : entry.unitPrice;
       });
     }
   });
@@ -165,17 +183,18 @@ export const MonthlyAnalyticsTab = () => {
       r.items.forEach(i => {
         const hsn = i.hsnCode || i.hsn || '999999';
         const prodName = (i.productName || i.name || 'Item').trim();
+        const qty = parseDecimalQty(i.quantity ?? i.qty, 1);
         if (!hsnMap[hsn]) {
           hsnMap[hsn] = {
             hsnCode: hsn,
             productNames: new Set(),
             quantity: 0,
             taxableValue: 0,
-            taxRate: parseFloat(i.taxRate) || 18,
+            taxRate: parseFloat(i.taxRate) || 5,
           };
         }
         hsnMap[hsn].productNames.add(prodName);
-        hsnMap[hsn].quantity += (parseInt(i.quantity || i.qty) || 1);
+        hsnMap[hsn].quantity = roundQty(hsnMap[hsn].quantity + qty);
         hsnMap[hsn].taxableValue += (parseFloat(i.lineTotal || i.total) || 0);
       });
     }
@@ -837,13 +856,19 @@ export const MonthlyAnalyticsTab = () => {
                           <span className="font-display font-semibold text-xs text-neutral-900 dark:text-neutral-100 truncate block">
                             {prod.productName}
                           </span>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className="text-[9px] font-mono text-neutral-500 dark:text-zinc-400 bg-neutral-200/60 dark:bg-zinc-800 px-1.5 py-0.2 rounded shrink-0">
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                            <span className="text-[11px] font-mono text-neutral-500 dark:text-zinc-400 bg-neutral-200/60 dark:bg-zinc-800 px-1.5 py-0.5 rounded shrink-0">
                               HSN {prod.hsnCode}
                             </span>
-                            <span className="text-[9px] text-neutral-400 dark:text-zinc-500 font-sans">
-                              @{shopProfile.currency}{prod.unitPrice}/{prod.unit}
+                            <span className="text-[11px] text-neutral-500 dark:text-zinc-400 font-sans tabular-nums">
+                              Avg {shopProfile.currency}{prod.unitPrice}/{prod.unit}
+                              {prod.catalogPrice ? ` • Catalog ${shopProfile.currency}${prod.catalogPrice}` : ''}
                             </span>
+                            {prod.maxPrice > prod.minPrice + 0.5 && (
+                              <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 rounded">
+                                Varied {shopProfile.currency}{prod.minPrice}–{shopProfile.currency}{prod.maxPrice}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>

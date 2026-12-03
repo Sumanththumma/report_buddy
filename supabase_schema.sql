@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS public.z_reports (
   net_sales NUMERIC DEFAULT 0,
   discount NUMERIC DEFAULT 0,
   tax_total NUMERIC DEFAULT 0,
-  total_items_sold INTEGER DEFAULT 0,
+  total_items_sold NUMERIC DEFAULT 0,
   payment_cash NUMERIC DEFAULT 0,
   payment_upi NUMERIC DEFAULT 0,
   payment_card NUMERIC DEFAULT 0,
@@ -86,15 +86,32 @@ CREATE TABLE IF NOT EXISTS public.z_report_items (
   id TEXT PRIMARY KEY,
   z_report_id TEXT NOT NULL REFERENCES public.z_reports(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  product_id TEXT,
   product_name TEXT NOT NULL,
   hsn_code TEXT NOT NULL,
-  quantity INTEGER NOT NULL,
+  quantity NUMERIC NOT NULL,
   unit TEXT DEFAULT 'pcs',
   unit_price NUMERIC NOT NULL,
   line_total NUMERIC NOT NULL,
   tax_rate NUMERIC DEFAULT 18,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- 4b. Product Aliases Table (Deterministic OCR/Receipt -> Catalog Mapping)
+CREATE TABLE IF NOT EXISTS public.product_aliases (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  product_id TEXT NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  alias_name TEXT NOT NULL,
+  normalized_alias TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(user_id, normalized_alias)
+);
+
+-- Safe column & type migrations for existing Supabase deployments
+ALTER TABLE public.z_reports ALTER COLUMN total_items_sold TYPE NUMERIC USING total_items_sold::NUMERIC;
+ALTER TABLE public.z_report_items ADD COLUMN IF NOT EXISTS product_id TEXT;
+ALTER TABLE public.z_report_items ALTER COLUMN quantity TYPE NUMERIC USING quantity::NUMERIC;
 
 -- 5. B2B Buyers / Parties Directory
 CREATE TABLE IF NOT EXISTS public.b2b_customers (
@@ -173,6 +190,7 @@ CREATE TABLE IF NOT EXISTS public.b2b_invoice_items (
 
 -- High-speed indexes
 CREATE INDEX IF NOT EXISTS idx_products_user ON public.products(user_id);
+CREATE INDEX IF NOT EXISTS idx_product_aliases_user ON public.product_aliases(user_id, normalized_alias);
 CREATE INDEX IF NOT EXISTS idx_zreports_user_date ON public.z_reports(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_zreport_items_report ON public.z_report_items(z_report_id);
 CREATE INDEX IF NOT EXISTS idx_b2b_customers_user ON public.b2b_customers(user_id);
@@ -182,6 +200,7 @@ CREATE INDEX IF NOT EXISTS idx_b2b_invoice_items_inv ON public.b2b_invoice_items
 -- Row Level Security (RLS) - Permissive for authenticated server / service role
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_aliases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.z_reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.z_report_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.b2b_customers ENABLE ROW LEVEL SECURITY;
@@ -193,6 +212,9 @@ CREATE POLICY "Full access for backend server" ON public.users FOR ALL USING (tr
 
 DROP POLICY IF EXISTS "Full access for backend server" ON public.products;
 CREATE POLICY "Full access for backend server" ON public.products FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Full access for backend server" ON public.product_aliases;
+CREATE POLICY "Full access for backend server" ON public.product_aliases FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Full access for backend server" ON public.z_reports;
 CREATE POLICY "Full access for backend server" ON public.z_reports FOR ALL USING (true) WITH CHECK (true);

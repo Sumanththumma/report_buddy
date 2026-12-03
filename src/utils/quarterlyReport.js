@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { autoFitColumns } from './excelExport.js';
+import { parseDecimalQty, roundQty } from './productMatcher.js';
 
 const MONTH_SHORT_NAMES = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -189,7 +190,7 @@ export const calculateQuarterlyB2CReport = (
         ? parsedItemRate
         : (Number.isFinite(parsedCatalogRate) ? parsedCatalogRate : fallbackTaxRate);
 
-      const qty = parseInt(item.quantity || item.qty, 10) || 1;
+      const qty = parseDecimalQty(item.quantity ?? item.qty, 1);
       const uPrice = parseFloat(item.unitPrice || item.price) || 0;
       const lineTotal = parseFloat(item.lineTotal || item.total);
       const totalVal = Number.isFinite(lineTotal) ? lineTotal : (qty * uPrice);

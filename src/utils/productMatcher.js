@@ -1,8 +1,40 @@
 /**
  * Product Matcher & OCR Text Normalizer
  * Handles cleaning of computer vision / receipt scan artifacts and provides
- * fuzzy similarity matching against the authoritative catalog.
+ * deterministic alias + fuzzy similarity matching against the authoritative catalog.
  */
+
+export const normalizeAliasKey = (rawName) => {
+  if (!rawName || typeof rawName !== 'string') return '';
+  return rawName.trim().toLowerCase().replace(/\s+/g, ' ');
+};
+
+export const parseDecimalQty = (val, fallback = 1) => {
+  if (val === null || val === undefined || val === '') return fallback;
+  const num = typeof val === 'number' ? val : parseFloat(String(val).replace(/,/g, ''));
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.round(num * 1000) / 1000;
+};
+
+export const roundQty = (val) => {
+  const num = parseFloat(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 1000) / 1000;
+};
+
+/**
+ * Strip embedded SKU / HSN / register codes like "SNS520831", "HSN 5208", "(52081190)"
+ * for cleaner fuzzy matching while preserving legitimate product sizes (5kg, 65W, 2x2).
+ */
+export const stripCatalogNoiseCodes = (rawName) => {
+  if (!rawName || typeof rawName !== 'string') return '';
+  return rawName
+    .replace(/\(?\b(?:HSN|SAC|PLU|SKU)[:\s-]*\d{4,8}\b\)?/gi, '')
+    .replace(/\b[A-Z]{2,5}\d{4,}\b/gi, '')
+    .replace(/\b\d{6,8}\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
 
 /**
  * Standardize and clean product names from OCR/CV anomalies:
@@ -159,52 +191,99 @@ export const calculateSimilarity = (str1, str2) => {
 };
 
 /**
- * Match a raw OCR product name against the catalog products.
+ * Match a raw OCR product name against saved aliases and catalog products.
  * Returns:
  * {
  *   cleanedName: string,
  *   bestMatch: product | null,
  *   similarity: number (0-1),
  *   autoMatch: boolean (similarity >= 0.80),
- *   suggestedMatch: boolean (similarity >= 0.55 && similarity < 0.80)
+ *   suggestedMatch: boolean (similarity >= 0.55 && similarity < 0.80),
+ *   matchedVia: 'alias' | 'exact' | 'token_exact' | 'fuzzy' | null
  * }
  */
-export const findBestCatalogMatch = (rawName, catalogProducts = []) => {
+export const findBestCatalogMatch = (rawName, catalogProducts = [], aliases = []) => {
   const cleaned = cleanProductName(rawName);
-  if (!cleaned) {
+  const rawKey = normalizeAliasKey(rawName);
+  const cleanedKey = normalizeAliasKey(cleaned);
+
+  if (!cleaned && !rawKey) {
     return {
       cleanedName: '',
       bestMatch: null,
       similarity: 0,
       autoMatch: false,
-      suggestedMatch: false
+      suggestedMatch: false,
+      matchedVia: null
     };
+  }
+
+  // 1. Deterministic Alias Match (highest priority)
+  if (Array.isArray(aliases) && aliases.length > 0) {
+    const matchedAlias = aliases.find(a => {
+      const aKey = normalizeAliasKey(a.normalizedAlias || a.normalized_alias || a.aliasName || a.alias_name);
+      return aKey && (aKey === rawKey || aKey === cleanedKey);
+    });
+    if (matchedAlias) {
+      const pid = matchedAlias.productId || matchedAlias.product_id;
+      const targetProd = catalogProducts.find(p => p.id === pid);
+      if (targetProd) {
+        return {
+          cleanedName: cleaned || targetProd.name,
+          bestMatch: targetProd,
+          similarity: 1,
+          autoMatch: true,
+          suggestedMatch: false,
+          matchedVia: 'alias'
+        };
+      }
+    }
   }
 
   let bestMatch = null;
   let highestSimilarity = 0;
+  let matchedVia = null;
 
   const cleanedLower = cleaned.toLowerCase();
+  const stripped = stripCatalogNoiseCodes(cleaned);
+  const strippedLower = stripped.toLowerCase();
+  const tokenSortedTarget = strippedLower.replace(/[^\w\s]/g, '').split(/\s+/).filter(Boolean).sort().join(' ');
 
   for (const product of catalogProducts) {
     const prodName = product.name || '';
     const prodLower = prodName.toLowerCase().trim();
 
     // Exact match shortcut
-    if (cleanedLower === prodLower) {
+    if (cleanedLower === prodLower || (strippedLower && strippedLower === prodLower)) {
       return {
         cleanedName: cleaned,
         bestMatch: product,
         similarity: 1,
         autoMatch: true,
-        suggestedMatch: false
+        suggestedMatch: false,
+        matchedVia: 'exact'
       };
     }
 
-    const sim = calculateSimilarity(cleaned, prodName);
+    // Token-sorted exact match (e.g. "FALL LAXMI" vs "LAXMI FALL")
+    const prodTokens = prodLower.replace(/[^\w\s]/g, '').split(/\s+/).filter(Boolean).sort().join(' ');
+    if (tokenSortedTarget && prodTokens && tokenSortedTarget === prodTokens) {
+      if (0.98 > highestSimilarity) {
+        highestSimilarity = 0.98;
+        bestMatch = product;
+        matchedVia = 'token_exact';
+      }
+      continue;
+    }
+
+    const simDirect = calculateSimilarity(cleaned, prodName);
+    const simStripped = stripped && stripped !== cleaned ? calculateSimilarity(stripped, prodName) : 0;
+    const sim = Math.max(simDirect, simStripped);
+
     if (sim > highestSimilarity) {
       highestSimilarity = sim;
       bestMatch = product;
+      matchedVia = 'fuzzy';
     }
   }
 
@@ -213,12 +292,13 @@ export const findBestCatalogMatch = (rawName, catalogProducts = []) => {
     bestMatch: highestSimilarity >= 0.55 ? bestMatch : null,
     similarity: highestSimilarity,
     autoMatch: highestSimilarity >= 0.80,
-    suggestedMatch: highestSimilarity >= 0.55 && highestSimilarity < 0.80
+    suggestedMatch: highestSimilarity >= 0.55 && highestSimilarity < 0.80,
+    matchedVia: highestSimilarity >= 0.55 ? matchedVia : null
   };
 };
 
 /**
- * Scan the catalog to detect pairs of duplicate products (similarity >= 0.70)
+ * Scan the catalog to detect pairs of duplicate or word-swapped products (similarity >= 0.70)
  */
 export const detectCatalogDuplicates = (catalogProducts = []) => {
   if (!Array.isArray(catalogProducts) || catalogProducts.length < 2) {
@@ -237,7 +317,11 @@ export const detectCatalogDuplicates = (catalogProducts = []) => {
       const name2 = (p2.name || '').trim();
       if (!name1 || !name2) continue;
 
-      const sim = calculateSimilarity(name1, name2);
+      const t1 = name1.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/).filter(Boolean).sort().join(' ');
+      const t2 = name2.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/).filter(Boolean).sort().join(' ');
+      const isWordSwap = Boolean(t1 && t1 === t2);
+
+      const sim = isWordSwap ? 0.98 : calculateSimilarity(name1, name2);
       if (sim >= 0.70) {
         const pairKey = [p1.id, p2.id].sort().join(':::');
         if (!seenPairs.has(pairKey)) {
@@ -245,7 +329,15 @@ export const detectCatalogDuplicates = (catalogProducts = []) => {
           duplicates.push({
             product1: p1,
             product2: p2,
-            similarity: Math.round(sim * 100)
+            similarity: Math.round(sim * 100),
+            conflictType: name1.toLowerCase() === name2.toLowerCase()
+              ? 'EXACT_DUP'
+              : isWordSwap
+                ? 'WORD_SWAP'
+                : 'SIMILAR',
+            priceDiff: Math.abs((parseFloat(p1.price) || 0) - (parseFloat(p2.price) || 0)) > 0.01,
+            taxDiff: (parseFloat(p1.taxRate) || 0) !== (parseFloat(p2.taxRate) || 0),
+            hsnDiff: (p1.hsnCode || '') !== (p2.hsnCode || '')
           });
         }
       }

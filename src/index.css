@@ -91,18 +91,26 @@ h1, h2, h3, h4, h5, h6, .font-heading, .font-display {
   display: none;
 }
 
-/* Warm card with subtle copper/rust highlight border */
-.spray-card {
-  position: relative;
-  background: white;
-  border: 1px solid rgba(234, 88, 12, 0.12);
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
-}
+/* Warm card & clean editorial ledger surfaces */
+@layer components {
+  .spray-card,
+  .ledger-card {
+    position: relative;
+    background: #ffffff;
+    border: 1px solid rgba(228, 228, 231, 0.9);
+    box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.03);
+  }
 
-.dark .spray-card {
-  background: #111113;
-  border: 1px solid rgba(234, 88, 12, 0.18);
-  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.5);
+  .dark .spray-card,
+  .dark .ledger-card {
+    background: #111114;
+    border: 1px solid rgba(39, 39, 42, 0.9);
+    box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.45);
+  }
+
+  .ledger-input {
+    @apply w-full rounded-xl bg-neutral-50 dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-700/80 px-3 py-2 text-sm text-neutral-900 dark:text-zinc-100 placeholder:text-neutral-400 dark:placeholder:text-zinc-500 outline-none focus:border-rust-500 focus:ring-2 focus:ring-rust-500/15 transition-all;
+  }
 }
 
 /* Smooth motion for buttons */

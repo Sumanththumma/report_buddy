@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { parseDecimalQty, roundQty } from './productMatcher.js';
 
 /**
  * Helper to auto-fit column widths based on maximum cell string length in the row data.
@@ -108,11 +109,11 @@ export const exportMonthlyReportExcel = (targetMonth, zReports = [], shopProfile
         prod.dailyData[date] = { qty: 0, revenue: 0 };
       }
 
-      const qty = parseInt(item.quantity || item.qty) || 1;
+      const qty = parseDecimalQty(item.quantity ?? item.qty, 1);
       const rev = parseFloat(item.lineTotal || item.total) || 0;
-      prod.dailyData[date].qty += qty;
+      prod.dailyData[date].qty = roundQty(prod.dailyData[date].qty + qty);
       prod.dailyData[date].revenue += rev;
-      prod.totalQty += qty;
+      prod.totalQty = roundQty(prod.totalQty + qty);
       prod.totalRevenue += rev;
     });
   });
@@ -212,7 +213,7 @@ export const exportMonthlyReportExcel = (targetMonth, zReports = [], shopProfile
 
     items.forEach(item => {
       const prodName = (item.productName || item.name || 'Unclassified Item').trim();
-      const qty = parseInt(item.quantity || item.qty) || 1;
+      const qty = parseDecimalQty(item.quantity ?? item.qty, 1);
       const unitPrice = parseFloat(item.unitPrice || item.price) || 0;
       const lineTotal = parseFloat(item.lineTotal || item.total) || (qty * unitPrice);
       const taxRate = parseFloat(item.taxRate) || 18;
@@ -291,7 +292,7 @@ export const exportMonthlyReportExcel = (targetMonth, zReports = [], shopProfile
   let sumCard = 0;
 
   monthReports.forEach(r => {
-    const units = parseInt(r.totalItemsSold) || 0;
+    const units = parseDecimalQty(r.totalItemsSold, 0);
     const gross = parseFloat(r.grossSales) || 0;
     const discount = parseFloat(r.discount) || 0;
     const net = parseFloat(r.netSales) || 0;

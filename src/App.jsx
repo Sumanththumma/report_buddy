@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { AppProvider, useApp } from './context/AppContext';
 import { MobileFrame } from './components/MobileFrame';
+import { AppShell } from './components/AppShell';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -123,15 +124,19 @@ const MainContent = () => {
   // When Authenticated: Active Private Store App
   return (
     <MobileFrame>
-      {/* Top Mobile Header */}
-      <Header 
-        onOpenSettings={() => setIsSettingsOpen(true)} 
+      <AppShell
+        onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenAuth={() => setIsAuthOpen(true)}
         onOpenPersonalization={() => setIsPersonalizationOpen(true)}
-      />
-
-      {/* Main Tab Content */}
-      <main className="flex-1 max-w-4xl mx-auto w-full px-3.5 sm:px-6 lg:px-8 py-3 sm:py-5">
+        headerSlot={
+          <Header
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenAuth={() => setIsAuthOpen(true)}
+            onOpenPersonalization={() => setIsPersonalizationOpen(true)}
+          />
+        }
+        bottomNavSlot={<BottomNav />}
+      >
         <AnimatePresence mode="wait">
           <motion.div
             key={activeTab}
@@ -143,10 +148,7 @@ const MainContent = () => {
             {renderTab()}
           </motion.div>
         </AnimatePresence>
-      </main>
-
-      {/* Bottom Mobile Navigation Bar */}
-      <BottomNav />
+      </AppShell>
 
       {/* Store Personalization & Branding Modal */}
       <PersonalizationModal

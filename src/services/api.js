@@ -85,6 +85,26 @@ export const productsApi = {
   })
 };
 
+// Product Aliases & Historical Reconciliation Endpoints
+export const aliasesApi = {
+  getAll: () => request('/product-aliases'),
+  save: (productId, aliasName) => request('/product-aliases', {
+    method: 'POST',
+    body: JSON.stringify({ productId, aliasName })
+  }),
+  delete: (id) => request(`/product-aliases/${id}`, {
+    method: 'DELETE'
+  })
+};
+
+export const reconciliationApi = {
+  audit: () => request('/reconciliation/audit'),
+  apply: (payload) => request('/reconciliation/apply', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  })
+};
+
 // End-Of-Day Z-Reports Endpoints
 export const zReportsApi = {
   getAll: (month) => request(`/z-reports${month ? `?month=${month}` : ''}`),

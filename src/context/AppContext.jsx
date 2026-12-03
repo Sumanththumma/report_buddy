@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
-import { productsApi, zReportsApi, backupApi, b2bCustomersApi, b2bInvoicesApi } from '../services/api';
-import { cleanProductName } from '../utils/productMatcher';
+import { productsApi, zReportsApi, backupApi, b2bCustomersApi, b2bInvoicesApi, aliasesApi, reconciliationApi } from '../services/api';
+import { cleanProductName, normalizeAliasKey, parseDecimalQty, roundQty } from '../utils/productMatcher';
+import { buildHistoricalAudit, roundMoney } from '../utils/reconciliation';
 import { exportMonthlyReportExcel as exportMonthlyReportExcelHelper } from '../utils/excelExport';
 import {
   exportQuarterlyReportCSV as exportQuarterlyReportCSVHelper,
@@ -134,6 +135,16 @@ export const AppProvider = ({ children }) => {
     }
   });
 
+  const [productAliases, setProductAliases] = useState(() => {
+    try {
+      const key = getUserCacheKey('retail_product_aliases', user);
+      const saved = localStorage.getItem(key);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [geminiApiKey, setGeminiApiKey] = useState(() => {
     return user?.gemini_api_key || localStorage.getItem('gemini_free_api_key') || '';
   });
@@ -163,7 +174,7 @@ export const AppProvider = ({ children }) => {
     name: user?.shop_name || 'Smart Retail Store',
     owner: user?.owner_name || 'Store Manager',
     gstin: user?.gstin || '29ABCDE1234F1Z5',
-    currency: user?.currency || '₹',
+    currency: (user?.currency && user.currency !== '?') ? user.currency : '₹',
     email: user?.email || 'owner@retailstore.com',
     phone: user?.phone || '',
     address: user?.address || '',
@@ -187,6 +198,7 @@ export const AppProvider = ({ children }) => {
       setTrashReports([]);
       setB2BCustomers([]);
       setB2BInvoices([]);
+      setProductAliases([]);
       return;
     }
     try {
@@ -209,6 +221,10 @@ export const AppProvider = ({ children }) => {
       const iKey = getUserCacheKey('retail_b2b_invoices', user);
       const savedI = localStorage.getItem(iKey);
       if (savedI) setB2BInvoices(JSON.parse(savedI));
+
+      const aKey = getUserCacheKey('retail_product_aliases', user);
+      const savedA = localStorage.getItem(aKey);
+      if (savedA) setProductAliases(JSON.parse(savedA));
     } catch {}
   }, [user?.id, isAuthenticated]);
 
@@ -239,10 +255,11 @@ export const AppProvider = ({ children }) => {
           localStorage.setItem(getUserCacheKey('retail_z_reports', user), JSON.stringify(cleanReports));
         }
 
-        // Fetch B2B customers & B2B invoices
-        const [custRes, invRes] = await Promise.all([
+        // Fetch B2B customers, B2B invoices & product aliases
+        const [custRes, invRes, aliasRes] = await Promise.all([
           b2bCustomersApi.getAll().catch(() => ({ customers: null })),
-          b2bInvoicesApi.getAll().catch(() => ({ invoices: null }))
+          b2bInvoicesApi.getAll().catch(() => ({ invoices: null })),
+          aliasesApi.getAll().catch(() => ({ aliases: null }))
         ]);
         if (Array.isArray(custRes.customers)) {
           setB2BCustomers(custRes.customers);
@@ -251,6 +268,10 @@ export const AppProvider = ({ children }) => {
         if (Array.isArray(invRes.invoices)) {
           setB2BInvoices(invRes.invoices);
           localStorage.setItem(getUserCacheKey('retail_b2b_invoices', user), JSON.stringify(invRes.invoices));
+        }
+        if (Array.isArray(aliasRes.aliases)) {
+          setProductAliases(aliasRes.aliases);
+          localStorage.setItem(getUserCacheKey('retail_product_aliases', user), JSON.stringify(aliasRes.aliases));
         }
 
         // Check persistence health status
@@ -307,6 +328,12 @@ export const AppProvider = ({ children }) => {
       localStorage.setItem(getUserCacheKey('retail_b2b_invoices', user), JSON.stringify(b2bInvoices));
     }
   }, [b2bInvoices, user?.id]);
+
+  useEffect(() => {
+    if (user?.id) {
+      localStorage.setItem(getUserCacheKey('retail_product_aliases', user), JSON.stringify(productAliases));
+    }
+  }, [productAliases, user?.id]);
 
   useEffect(() => {
     localStorage.setItem('gemini_free_api_key', geminiApiKey);
@@ -501,12 +528,13 @@ export const AppProvider = ({ children }) => {
 
         if (targetLines.length > 1) {
           const first = targetLines[0];
-          const totalQty = targetLines.reduce((acc, it) => acc + (parseInt(it.quantity || it.qty, 10) || 1), 0);
-          const totalLineVal = targetLines.reduce((acc, it) => acc + (parseFloat(it.lineTotal || it.total) || 0), 0);
+          const totalQty = roundQty(targetLines.reduce((acc, it) => acc + parseDecimalQty(it.quantity ?? it.qty, 1), 0));
+          const totalLineVal = roundMoney(targetLines.reduce((acc, it) => acc + (parseFloat(it.lineTotal || it.total) || 0), 0));
           const effectiveUnitPrice = totalQty > 0 ? Math.round((totalLineVal / totalQty) * 100) / 100 : finalPrice;
 
           consolidatedItems.push({
             ...first,
+            productId: targetProductId,
             name: finalName,
             productName: finalName,
             hsn: finalHsn,
@@ -520,7 +548,10 @@ export const AppProvider = ({ children }) => {
             total: totalLineVal
           });
         } else if (targetLines.length === 1) {
-          consolidatedItems.push(targetLines[0]);
+          consolidatedItems.push({
+            ...targetLines[0],
+            productId: targetProductId
+          });
         }
 
         return {
@@ -545,6 +576,9 @@ export const AppProvider = ({ children }) => {
         if (res.zReports) {
           setZReports(sanitizeZReports(res.zReports, user?.id));
         }
+        if (res.aliases) {
+          setProductAliases(res.aliases);
+        }
       } catch (err) {
         console.warn('Product merged locally, remote DB deferred:', err.message);
       }
@@ -554,29 +588,109 @@ export const AppProvider = ({ children }) => {
     return { success: true };
   };
 
-  // Z-Report Actions with DB Persistence & Manual/Reviewed New Product Cataloging
+  // Z-Report Actions with DB Persistence, Same-Date Merge & Manual/Reviewed New Product Cataloging
   const addOrUpdateZReport = async (reportData, configuredNewProducts = []) => {
     const reportDate = reportData.date || new Date().toISOString().split('T')[0];
-    const reportId = reportData.id || `z-${reportDate}-${Date.now().toString().slice(-4)}`;
+    const existingForDate = zReports.find(r => r.date === reportDate);
+    const isMerge = reportData.mergeMode === 'merge' && Boolean(existingForDate);
+    let reportId = isMerge ? existingForDate.id : (reportData.id || `z-${reportDate}-${Date.now().toString().slice(-4)}`);
 
-    const paymentBreakdown = {
+    const incomingPayment = {
       cash: parseFloat(reportData.paymentBreakdown?.cash ?? reportData.paymentCash) || 0,
       upi: parseFloat(reportData.paymentBreakdown?.upi ?? reportData.paymentUpi) || 0,
       card: parseFloat(reportData.paymentBreakdown?.card ?? reportData.paymentCard) || 0
     };
 
+    let finalItems = (reportData.items || []).map(it => ({
+      ...it,
+      quantity: parseDecimalQty(it.quantity ?? it.qty, 1),
+      qty: parseDecimalQty(it.quantity ?? it.qty, 1)
+    }));
+
+    let paymentBreakdown = incomingPayment;
+    let grossSales = parseFloat(reportData.grossSales) || 0;
+    let netSales = parseFloat(reportData.netSales) || 0;
+    let discount = parseFloat(reportData.discount) || 0;
+    let taxTotal = parseFloat(reportData.taxTotal) || 0;
+
+    if (isMerge) {
+      paymentBreakdown = {
+        cash: roundMoney((existingForDate.paymentBreakdown?.cash || 0) + incomingPayment.cash),
+        upi: roundMoney((existingForDate.paymentBreakdown?.upi || 0) + incomingPayment.upi),
+        card: roundMoney((existingForDate.paymentBreakdown?.card || 0) + incomingPayment.card)
+      };
+      grossSales = roundMoney((existingForDate.grossSales || 0) + grossSales);
+      discount = roundMoney((existingForDate.discount || 0) + discount);
+      netSales = roundMoney((existingForDate.netSales || 0) + netSales);
+      taxTotal = roundMoney((existingForDate.taxTotal || 0) + taxTotal);
+
+      const prodByNameLocal = new Map((products || []).map(p => [normalizeAliasKey(p.name), p]));
+      const aliasByNameLocal = new Map((productAliases || []).map(a => [normalizeAliasKey(a.normalizedAlias || a.aliasName), a.productId]));
+      const mergedMap = new Map();
+      const pushLine = (it) => {
+        const normName = normalizeAliasKey(it.productName || it.name);
+        const resolvedId = it.productId || aliasByNameLocal.get(normName) || prodByNameLocal.get(normName)?.id || null;
+        const key = resolvedId ? `id:${resolvedId}` : `name:${normName}`;
+        if (!key || key === 'name:') return;
+        const qty = parseDecimalQty(it.quantity ?? it.qty, 1);
+        const lTotal = parseFloat(it.lineTotal ?? it.total) || 0;
+        const uPrice = parseFloat(it.unitPrice ?? it.price) || 0;
+        if (!mergedMap.has(key)) {
+          mergedMap.set(key, { ...it, productId: resolvedId, quantity: qty, qty, unitPrice: uPrice, lineTotal: lTotal });
+        } else {
+          const cur = mergedMap.get(key);
+          const nextQty = roundQty(cur.quantity + qty);
+          const nextTotal = roundMoney(cur.lineTotal + lTotal);
+          const samePrice = Math.abs((cur.unitPrice || 0) - uPrice) < 0.01;
+          mergedMap.set(key, {
+            ...cur,
+            productId: resolvedId || cur.productId,
+            quantity: nextQty,
+            qty: nextQty,
+            lineTotal: nextTotal,
+            unitPrice: samePrice ? cur.unitPrice : (nextQty > 0 ? roundMoney(nextTotal / nextQty) : cur.unitPrice)
+          });
+        }
+      };
+      (existingForDate.items || []).forEach(pushLine);
+      finalItems.forEach(pushLine);
+      finalItems = Array.from(mergedMap.values());
+    }
+
+    const sumQty = roundQty(finalItems.reduce((acc, i) => acc + parseDecimalQty(i.quantity ?? i.qty, 1), 0));
     const newReport = {
       ...reportData,
       id: reportId,
       date: reportDate,
-      grossSales: parseFloat(reportData.grossSales) || 0,
-      netSales: parseFloat(reportData.netSales) || 0,
-      discount: parseFloat(reportData.discount) || 0,
-      taxTotal: parseFloat(reportData.taxTotal) || 0,
-      totalItemsSold: parseInt(reportData.totalItemsSold, 10) || (reportData.items?.reduce((acc, i) => acc + (parseInt(i.quantity || i.qty, 10) || 1), 0) || 0),
+      reportNumber: isMerge ? (existingForDate.reportNumber || reportData.reportNumber) : reportData.reportNumber,
+      items: finalItems,
+      grossSales,
+      netSales,
+      discount,
+      taxTotal,
+      totalItemsSold: isMerge ? sumQty : (parseDecimalQty(reportData.totalItemsSold, 0) || sumQty),
       paymentBreakdown,
       uploadedAt: new Date().toISOString()
     };
+
+    // Persist aliases locally immediately
+    if (Array.isArray(reportData.aliasesToSave) && reportData.aliasesToSave.length > 0) {
+      setProductAliases(prev => {
+        const map = new Map(prev.map(a => [normalizeAliasKey(a.normalizedAlias || a.aliasName), a]));
+        reportData.aliasesToSave.forEach(al => {
+          const norm = normalizeAliasKey(al?.aliasName);
+          if (norm && al?.productId) {
+            map.set(norm, {
+              id: `alias-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+              productId: al.productId,
+              aliasName: al.aliasName.trim(),
+              normalizedAlias: norm
+            });
+          }
+        });
+        return Array.from(map.values());
+      });
+    }
 
     // Update local Z-reports state immediately for instant responsiveness
     setZReports(prev => {
@@ -664,9 +778,12 @@ export const AppProvider = ({ children }) => {
           });
         }
         if (res.products && Array.isArray(res.products)) {
-          const cleanProds = sanitizeProducts(res.products);
+          const cleanProds = sanitizeProducts(res.products, user?.email);
           setProducts(cleanProds);
-          localStorage.setItem('retail_products', JSON.stringify(cleanProds));
+          localStorage.setItem(getUserCacheKey('retail_products', user), JSON.stringify(cleanProds));
+        }
+        if (res.aliases && Array.isArray(res.aliases)) {
+          setProductAliases(res.aliases);
         }
       } catch (err) {
         console.error('Database sync failed:', err.message);
@@ -1137,6 +1254,67 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  const saveProductAlias = async (productId, aliasName) => {
+    const norm = normalizeAliasKey(aliasName);
+    if (!productId || !norm) return null;
+    if (isAuthenticated) {
+      try {
+        const res = await aliasesApi.save(productId, aliasName);
+        if (res.alias) {
+          setProductAliases(prev => [res.alias, ...prev.filter(a => a.normalizedAlias !== norm)]);
+          return res.alias;
+        }
+      } catch (err) {
+        console.warn('Alias save warning:', err.message);
+      }
+    }
+    const localAlias = {
+      id: `alias-${Date.now()}`,
+      productId,
+      aliasName: aliasName.trim(),
+      normalizedAlias: norm
+    };
+    setProductAliases(prev => [localAlias, ...prev.filter(a => a.normalizedAlias !== norm)]);
+    return localAlias;
+  };
+
+  const deleteProductAlias = async (aliasId) => {
+    setProductAliases(prev => prev.filter(a => a.id !== aliasId));
+    if (isAuthenticated) {
+      try {
+        await aliasesApi.delete(aliasId);
+      } catch (err) {
+        console.warn('Alias delete warning:', err.message);
+      }
+    }
+  };
+
+  const auditReconciliation = async () => {
+    if (isAuthenticated) {
+      try {
+        const res = await reconciliationApi.audit();
+        if (res.audit) return res.audit;
+      } catch (err) {
+        console.warn('Remote reconciliation audit fallback:', err.message);
+      }
+    }
+    return buildHistoricalAudit(products, zReports, productAliases);
+  };
+
+  const applyReconciliation = async (payload) => {
+    if (isAuthenticated) {
+      const res = await reconciliationApi.apply(payload);
+      if (res.products) setProducts(sanitizeProducts(res.products, user?.email));
+      if (res.zReports) setZReports(sanitizeZReports(res.zReports, user?.id));
+      if (res.aliases) setProductAliases(res.aliases);
+      showToast('Reconciliation applied cleanly!');
+      return res;
+    }
+    // Local offline fallback
+    showToast('Sign in to apply backend reconciliation.', 'error');
+    return null;
+  };
+
   const resetToDemoData = () => {
     setProducts(FALLBACK_PRODUCTS);
     setZReports(FALLBACK_Z_REPORTS);
@@ -1147,6 +1325,7 @@ export const AppProvider = ({ children }) => {
     <AppContext.Provider
       value={{
         products,
+        productAliases,
         zReports,
         b2bCustomers,
         b2bInvoices,
@@ -1170,6 +1349,10 @@ export const AppProvider = ({ children }) => {
         updateProduct,
         deleteProduct,
         mergeProducts,
+        saveProductAlias,
+        deleteProductAlias,
+        auditReconciliation,
+        applyReconciliation,
         addOrUpdateZReport,
         deleteZReport,
         trashReports,

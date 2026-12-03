@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { ModalPortal } from './ModalPortal';
+import { normalizeAliasKey, parseDecimalQty, roundQty } from '../utils/productMatcher';
 import { 
   Calendar, 
   ChevronLeft, 
@@ -36,6 +37,7 @@ const parseLocalDate = (dateStr) => {
 export const DailyJournalTab = () => {
   const { 
     zReports, 
+    products,
     selectedJournalDate, 
     setSelectedJournalDate, 
     setActiveTab, 
@@ -46,6 +48,9 @@ export const DailyJournalTab = () => {
   } = useApp();
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+
+  const catalogById = useMemo(() => new Map((products || []).map(p => [p.id, p])), [products]);
+  const catalogByName = useMemo(() => new Map((products || []).map(p => [normalizeAliasKey(p.name), p])), [products]);
 
   const changeDate = (days) => {
     const cur = parseLocalDate(selectedJournalDate);
@@ -243,35 +248,48 @@ export const DailyJournalTab = () => {
               </button>
             </div>
 
-            <div className="space-y-1.5">
-              {currentReport.items?.map((item, idx) => (
-                <div 
-                  key={idx}
-                  className="p-2.5 rounded-2xl bg-neutral-50 dark:bg-zinc-850/60 border border-neutral-100 dark:border-zinc-800/60 text-xs flex items-center justify-between"
-                >
-                  <div className="flex-1 pr-2">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-semibold text-neutral-900 dark:text-neutral-100 text-xs">{item.productName}</span>
-                      <span className="text-[9px] font-mono text-neutral-500 dark:text-zinc-400 bg-neutral-200/70 dark:bg-zinc-800 px-1.5 py-0.2 rounded">
-                        HSN: {item.hsnCode || 'N/A'}
+            <div className="space-y-2">
+              {currentReport.items?.map((item, idx) => {
+                const qty = parseDecimalQty(item.quantity ?? item.qty, 1);
+                const catProd = (item.productId && catalogById.get(item.productId)) ||
+                  catalogByName.get(normalizeAliasKey(item.productName || item.name));
+                const catPrice = catProd ? parseFloat(catProd.price) : null;
+                const priceDiffers = catPrice !== null && catPrice > 0 && Math.abs((parseFloat(item.unitPrice) || 0) - catPrice) > 0.5;
+
+                return (
+                  <div 
+                    key={idx}
+                    className="p-3 rounded-2xl bg-neutral-50 dark:bg-zinc-850/60 border border-neutral-100 dark:border-zinc-800/60 text-sm flex items-center justify-between gap-3"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-neutral-900 dark:text-neutral-100">{item.productName}</span>
+                        <span className="text-xs font-mono text-neutral-500 dark:text-zinc-400 bg-neutral-200/70 dark:bg-zinc-800 px-2 py-0.5 rounded">
+                          HSN {item.hsnCode || 'N/A'}
+                        </span>
+                        {priceDiffers && (
+                          <span className="text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 rounded-full">
+                            Catalog: {shopProfile.currency}{catPrice}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center flex-wrap gap-2 text-xs text-neutral-600 dark:text-zinc-400 mt-1 tabular-nums">
+                        <span className="font-semibold text-neutral-800 dark:text-zinc-200">{roundQty(qty)} {item.unit || 'pcs'}</span>
+                        <span>•</span>
+                        <span>Rate: {shopProfile.currency}{item.unitPrice}</span>
+                        <span>•</span>
+                        <span>GST: {item.taxRate ?? 5}%</span>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <span className="font-display font-bold tabular-nums text-neutral-900 dark:text-neutral-100 text-sm block">
+                        {shopProfile.currency}{item.lineTotal?.toLocaleString()}
                       </span>
                     </div>
-                    <div className="flex items-center space-x-2 text-[10px] text-neutral-600 dark:text-zinc-400 mt-0.5">
-                      <span className="font-medium text-neutral-700 dark:text-zinc-300">{item.quantity} {item.unit || 'pcs'} sold</span>
-                      <span>•</span>
-                      <span>Rate: {shopProfile.currency}{item.unitPrice}</span>
-                      <span>•</span>
-                      <span>GST: {item.taxRate ?? 18}%</span>
-                    </div>
                   </div>
-
-                  <div className="text-right shrink-0">
-                    <span className="font-display font-bold text-neutral-900 dark:text-neutral-100 text-xs block">
-                      {shopProfile.currency}{item.lineTotal?.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Actions: Re-upload and Delete */}

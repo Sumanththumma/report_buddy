@@ -469,16 +469,70 @@ app.post('/api/products/merge', requireAuth, async (req, res) => {
     const result = await dbAdapter.mergeProducts(req.user.id, sourceProductId, targetProductId, options);
     const updatedProducts = await dbAdapter.getProducts(req.user.id);
     const updatedZReports = await dbAdapter.getZReports(req.user.id);
+    const updatedAliases = await dbAdapter.getProductAliases(req.user.id);
 
     res.json({
       message: 'Products and historical sales records merged successfully',
       result,
       products: updatedProducts,
-      zReports: updatedZReports
+      zReports: updatedZReports,
+      aliases: updatedAliases
     });
   } catch (err) {
     console.error('Error merging products:', err);
     res.status(500).json({ error: 'Failed to merge products: ' + err.message });
+  }
+});
+
+// Product Aliases Routes (Deterministic OCR/Receipt -> Catalog Mapping)
+app.get('/api/product-aliases', requireAuth, async (req, res) => {
+  try {
+    const aliases = await dbAdapter.getProductAliases(req.user.id);
+    res.json({ aliases });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch product aliases: ' + err.message });
+  }
+});
+
+app.post('/api/product-aliases', requireAuth, async (req, res) => {
+  try {
+    const { productId, aliasName } = req.body;
+    if (!productId || !aliasName) {
+      return res.status(400).json({ error: 'productId and aliasName are required' });
+    }
+    const alias = await dbAdapter.upsertProductAlias(req.user.id, productId, aliasName);
+    res.status(201).json({ alias });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to save alias: ' + err.message });
+  }
+});
+
+app.delete('/api/product-aliases/:id', requireAuth, async (req, res) => {
+  try {
+    await dbAdapter.deleteProductAlias(req.params.id, req.user.id);
+    res.json({ message: 'Alias removed' });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete alias: ' + err.message });
+  }
+});
+
+// Reconciliation Audit & Safe Apply Routes
+app.get('/api/reconciliation/audit', requireAuth, async (req, res) => {
+  try {
+    const audit = await dbAdapter.auditReconciliation(req.user.id);
+    res.json({ audit });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to audit records: ' + err.message });
+  }
+});
+
+app.post('/api/reconciliation/apply', requireAuth, async (req, res) => {
+  try {
+    const result = await dbAdapter.applyReconciliation(req.user.id, req.body || {});
+    res.json(result);
+  } catch (err) {
+    console.error('Error applying reconciliation:', err);
+    res.status(500).json({ error: 'Failed to apply reconciliation: ' + err.message });
   }
 });
 
@@ -534,10 +588,12 @@ app.post('/api/z-reports', requireAuth, async (req, res) => {
     };
     const saved = await dbAdapter.createZReport(reportData, req.body.items || [], req.body.newProducts || []);
     const updatedProducts = await dbAdapter.getProducts(req.user.id);
+    const updatedAliases = await dbAdapter.getProductAliases(req.user.id);
     res.status(201).json({ 
       message: 'Z-Report stored successfully and product catalogue updated', 
       report: saved,
-      products: updatedProducts
+      products: updatedProducts,
+      aliases: updatedAliases
     });
   } catch (err) {
     console.error('Error saving Z-Report:', err);

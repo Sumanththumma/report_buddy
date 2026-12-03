@@ -74,7 +74,7 @@ export const initDatabase = () => {
       net_sales REAL DEFAULT 0,
       discount REAL DEFAULT 0,
       tax_total REAL DEFAULT 0,
-      total_items_sold INTEGER DEFAULT 0,
+      total_items_sold REAL DEFAULT 0,
       payment_cash REAL DEFAULT 0,
       payment_upi REAL DEFAULT 0,
       payment_card REAL DEFAULT 0,
@@ -90,15 +90,29 @@ export const initDatabase = () => {
       id TEXT PRIMARY KEY,
       z_report_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
+      product_id TEXT,
       product_name TEXT NOT NULL,
       hsn_code TEXT NOT NULL,
-      quantity INTEGER NOT NULL,
+      quantity REAL NOT NULL,
       unit TEXT DEFAULT 'pcs',
       unit_price REAL NOT NULL,
       line_total REAL NOT NULL,
       tax_rate REAL DEFAULT 18,
       FOREIGN KEY (z_report_id) REFERENCES z_reports(id) ON DELETE CASCADE,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    -- Deterministic OCR / Receipt Alias Mappings -> Authoritative Product
+    CREATE TABLE IF NOT EXISTS product_aliases (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      alias_name TEXT NOT NULL,
+      normalized_alias TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+      UNIQUE(user_id, normalized_alias)
     );
 
     -- Safety Recycle Bin / Trash for deleted Z-Reports (guarantees deleted data can always be restored)
@@ -191,6 +205,7 @@ export const initDatabase = () => {
 
     -- Indexes for high-speed queries
     CREATE INDEX IF NOT EXISTS idx_products_user ON products(user_id);
+    CREATE INDEX IF NOT EXISTS idx_product_aliases_user ON product_aliases(user_id, normalized_alias);
     CREATE INDEX IF NOT EXISTS idx_zreports_user_date ON z_reports(user_id, date);
     CREATE INDEX IF NOT EXISTS idx_zreport_items_report ON z_report_items(z_report_id);
     CREATE INDEX IF NOT EXISTS idx_zreports_trash_user_date ON z_reports_trash(user_id, date);
@@ -207,6 +222,8 @@ export const initDatabase = () => {
       // Column already exists, ignore
     }
   };
+
+  addColumnIfNotExists('z_report_items', 'product_id', 'TEXT');
 
   addColumnIfNotExists('users', 'store_category', "TEXT DEFAULT 'General Retail'");
   addColumnIfNotExists('users', 'tagline', "TEXT DEFAULT 'Your neighborhood retail shop'");

@@ -5,6 +5,8 @@
  * and official export formatters for Chartered Accountants (CAs).
  */
 
+import { parseDecimalQty, roundQty } from './productMatcher.js';
+
 // Government standard Unit Quantity Codes (UQC)
 export const UQC_MAP = {
   pcs: 'PCS-PIECES',
@@ -151,7 +153,7 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}, b2bInvoices 
     b2cGross += reportGross;
     totalNetTurnover += parseFloat(report.netSales) || 0;
     totalDiscounts += parseFloat(report.discount) || 0;
-    totalItemsSold += parseInt(report.totalItemsSold, 10) || 0;
+    totalItemsSold += parseDecimalQty(report.totalItemsSold, 0);
 
     const items = Array.isArray(report.items) ? report.items : [];
     let reportItemsGross = 0;
@@ -172,7 +174,7 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}, b2bInvoices 
         });
       }
 
-      const qty = parseInt(item.quantity || item.qty, 10) || 1;
+      const qty = parseDecimalQty(item.quantity ?? item.qty, 1);
       const uPrice = parseFloat(item.unitPrice || item.price) || 0;
       const lineGross = parseFloat(item.lineTotal || item.total) || (qty * uPrice);
       const rate = parseFloat(item.taxRate ?? item.tax_rate) || (shopProfile.defaultTaxRate || 5);
@@ -282,7 +284,7 @@ export const calculateMonthlyGST = (reports = [], shopProfile = {}, b2bInvoices 
       const diffTaxable = diffGross - diffTax;
       const diffCgst = diffTax / 2;
       const diffSgst = diffTax / 2;
-      const diffQty = Math.max(1, (parseInt(report.totalItemsSold, 10) || 0) - reportItemsQty);
+      const diffQty = Math.max(1, roundQty(parseDecimalQty(report.totalItemsSold, 0) - reportItemsQty));
 
       totalTaxableValue += diffTaxable;
       totalCGST += diffCgst;

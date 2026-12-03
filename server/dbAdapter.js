@@ -1,6 +1,57 @@
 import db, { initDatabase } from './database.js';
 import { supabase, isSupabaseEnabled } from './supabase.js';
 import bcrypt from 'bcryptjs';
+import {
+  normalizeAliasKey,
+  parseDecimalQty,
+  roundQty
+} from '../src/utils/productMatcher.js';
+import {
+  buildHistoricalAudit,
+  roundMoney
+} from '../src/utils/reconciliation.js';
+
+const formatZReportItem = (i) => {
+  const qty = parseDecimalQty(i.quantity ?? i.qty, 1);
+  return {
+    id: i.id,
+    productId: i.product_id || null,
+    name: i.product_name,
+    productName: i.product_name,
+    hsn: i.hsn_code,
+    hsnCode: i.hsn_code,
+    quantity: qty,
+    qty,
+    unit: i.unit || 'pcs',
+    price: parseFloat(i.unit_price) || 0,
+    unitPrice: parseFloat(i.unit_price) || 0,
+    total: parseFloat(i.line_total) || 0,
+    lineTotal: parseFloat(i.line_total) || 0,
+    taxRate: i.tax_rate !== undefined && i.tax_rate !== null ? parseFloat(i.tax_rate) : 18
+  };
+};
+
+const formatZReportRow = (r, items = []) => ({
+  id: r.id,
+  date: r.date,
+  reportNumber: r.report_number,
+  closingTime: r.closing_time,
+  storeName: r.store_name,
+  registerId: r.register_id,
+  grossSales: parseFloat(r.gross_sales) || 0,
+  netSales: parseFloat(r.net_sales) || 0,
+  discount: parseFloat(r.discount) || 0,
+  taxTotal: parseFloat(r.tax_total) || 0,
+  totalItemsSold: roundQty(parseFloat(r.total_items_sold) || 0),
+  paymentBreakdown: {
+    cash: parseFloat(r.payment_cash) || 0,
+    upi: parseFloat(r.payment_upi) || 0,
+    card: parseFloat(r.payment_card) || 0
+  },
+  rawImageUrl: r.raw_image_url,
+  notes: r.notes,
+  items: (items || []).map(formatZReportItem)
+});
 
 export const isCloudDatabase = () => isSupabaseEnabled();
 
@@ -362,11 +413,12 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
 
     const affectedReportIds = Array.from(new Set((sourceItems || []).map(i => i.z_report_id)));
 
-    // Reassign all source items to target product name, HSN, and tax rate
+    // Reassign all source items to target product id, name, HSN, and tax rate
     if (sourceItems && sourceItems.length > 0) {
       await supabase
         .from('z_report_items')
         .update({
+          product_id: targetProductId,
           product_name: updatedTargetFields.name,
           hsn_code: updatedTargetFields.hsn_code,
           tax_rate: updatedTargetFields.tax_rate
@@ -386,12 +438,13 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
       if (repItems && repItems.length > 1) {
         const first = repItems[0];
         const remaining = repItems.slice(1);
-        const totalQty = repItems.reduce((acc, it) => acc + (parseInt(it.quantity, 10) || 1), 0);
-        const totalVal = repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0);
+        const totalQty = roundQty(repItems.reduce((acc, it) => acc + parseDecimalQty(it.quantity, 1), 0));
+        const totalVal = roundMoney(repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0));
 
         await supabase
           .from('z_report_items')
           .update({
+            product_id: targetProductId,
             quantity: totalQty,
             line_total: totalVal,
             unit_price: totalQty > 0 ? Math.round((totalVal / totalQty) * 100) / 100 : first.unit_price
@@ -405,6 +458,16 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
           .in('id', idsToDelete);
       }
     }
+
+    // Persist alias so future scans of source name resolve automatically
+    await upsertProductAlias(userId, targetProductId, source.name);
+
+    // Reassign any existing aliases pointing to sourceProductId
+    await supabase
+      .from('product_aliases')
+      .update({ product_id: targetProductId })
+      .eq('user_id', userId)
+      .eq('product_id', sourceProductId);
 
     // 4. Delete source product
     await supabase.from('products').delete().eq('id', sourceProductId).eq('user_id', userId);
@@ -465,35 +528,40 @@ export const mergeProducts = async (userId, sourceProductId, targetProductId, op
     // Reassign all source items
     db.prepare(`
       UPDATE z_report_items
-      SET product_name = ?, hsn_code = ?, tax_rate = ?
-      WHERE user_id = ? AND LOWER(TRIM(product_name)) = LOWER(TRIM(?))
-    `).run(finalName, finalHsn, finalTax, userId, source.name);
+      SET product_id = ?, product_name = ?, hsn_code = ?, tax_rate = ?
+      WHERE user_id = ? AND (product_id = ? OR LOWER(TRIM(product_name)) = LOWER(TRIM(?)))
+    `).run(targetProductId, finalName, finalHsn, finalTax, userId, sourceProductId, source.name);
 
     // Consolidate same-day line items
     for (const repId of affectedReportIds) {
       const repItems = db.prepare(`
         SELECT * FROM z_report_items
-        WHERE z_report_id = ? AND LOWER(TRIM(product_name)) = LOWER(TRIM(?))
-      `).all(repId, finalName);
+        WHERE z_report_id = ? AND (product_id = ? OR LOWER(TRIM(product_name)) = LOWER(TRIM(?)))
+      `).all(repId, targetProductId, finalName);
 
       if (repItems.length > 1) {
         const first = repItems[0];
         const remaining = repItems.slice(1);
-        const totalQty = repItems.reduce((acc, it) => acc + (parseInt(it.quantity, 10) || 1), 0);
-        const totalVal = repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0);
+        const totalQty = roundQty(repItems.reduce((acc, it) => acc + parseDecimalQty(it.quantity, 1), 0));
+        const totalVal = roundMoney(repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0));
         const resolvedUnitPrice = totalQty > 0 ? Math.round((totalVal / totalQty) * 100) / 100 : first.unit_price;
 
         db.prepare(`
           UPDATE z_report_items
-          SET quantity = ?, line_total = ?, unit_price = ?
+          SET product_id = ?, quantity = ?, line_total = ?, unit_price = ?
           WHERE id = ?
-        `).run(totalQty, totalVal, resolvedUnitPrice, first.id);
+        `).run(targetProductId, totalQty, totalVal, resolvedUnitPrice, first.id);
 
         for (const rem of remaining) {
           db.prepare('DELETE FROM z_report_items WHERE id = ?').run(rem.id);
         }
       }
     }
+
+    // Reassign aliases pointing to source & save source name as alias
+    db.prepare('UPDATE product_aliases SET product_id = ? WHERE user_id = ? AND product_id = ?')
+      .run(targetProductId, userId, sourceProductId);
+    await upsertProductAlias(userId, targetProductId, source.name);
 
     // 3. Delete source product
     db.prepare('DELETE FROM products WHERE id = ? AND user_id = ?').run(sourceProductId, userId);
@@ -557,41 +625,9 @@ export const getZReports = async (userId, month = null, limit = 100) => {
       items = itemData || [];
     }
 
-    return (reports || []).map(r => ({
-      id: r.id,
-      date: r.date,
-      reportNumber: r.report_number,
-      closingTime: r.closing_time,
-      storeName: r.store_name,
-      registerId: r.register_id,
-      grossSales: parseFloat(r.gross_sales) || 0,
-      netSales: parseFloat(r.net_sales) || 0,
-      discount: parseFloat(r.discount) || 0,
-      taxTotal: parseFloat(r.tax_total) || 0,
-      totalItemsSold: parseInt(r.total_items_sold, 10) || 0,
-      paymentBreakdown: {
-        cash: parseFloat(r.payment_cash) || 0,
-        upi: parseFloat(r.payment_upi) || 0,
-        card: parseFloat(r.payment_card) || 0
-      },
-      rawImageUrl: r.raw_image_url,
-      notes: r.notes,
-      items: items.filter(i => i.z_report_id === r.id).map(i => ({
-        id: i.id,
-        name: i.product_name,
-        productName: i.product_name,
-        hsn: i.hsn_code,
-        hsnCode: i.hsn_code,
-        quantity: i.quantity,
-        qty: i.quantity,
-        unit: i.unit || 'pcs',
-        price: parseFloat(i.unit_price) || 0,
-        unitPrice: parseFloat(i.unit_price) || 0,
-        total: parseFloat(i.line_total) || 0,
-        lineTotal: parseFloat(i.line_total) || 0,
-        taxRate: parseFloat(i.tax_rate) || 18
-      }))
-    }));
+    return (reports || []).map(r =>
+      formatZReportRow(r, items.filter(i => i.z_report_id === r.id))
+    );
   } else {
     let reports;
     if (isMonthFilter) {
@@ -612,41 +648,7 @@ export const getZReports = async (userId, month = null, limit = 100) => {
 
     const getItems = db.prepare('SELECT * FROM z_report_items WHERE z_report_id = ?');
 
-    return (reports || []).map(r => ({
-      id: r.id,
-      date: r.date,
-      reportNumber: r.report_number,
-      closingTime: r.closing_time,
-      storeName: r.store_name,
-      registerId: r.register_id,
-      grossSales: parseFloat(r.gross_sales) || 0,
-      netSales: parseFloat(r.net_sales) || 0,
-      discount: parseFloat(r.discount) || 0,
-      taxTotal: parseFloat(r.tax_total) || 0,
-      totalItemsSold: parseInt(r.total_items_sold, 10) || 0,
-      paymentBreakdown: {
-        cash: parseFloat(r.payment_cash) || 0,
-        upi: parseFloat(r.payment_upi) || 0,
-        card: parseFloat(r.payment_card) || 0
-      },
-      rawImageUrl: r.raw_image_url,
-      notes: r.notes,
-      items: getItems.all(r.id).map(i => ({
-        id: i.id,
-        name: i.product_name,
-        productName: i.product_name,
-        hsn: i.hsn_code,
-        hsnCode: i.hsn_code,
-        quantity: i.quantity,
-        qty: i.quantity,
-        unit: i.unit || 'pcs',
-        price: parseFloat(i.unit_price) || 0,
-        unitPrice: parseFloat(i.unit_price) || 0,
-        total: parseFloat(i.line_total) || 0,
-        lineTotal: parseFloat(i.line_total) || 0,
-        taxRate: parseFloat(i.tax_rate) || 18
-      }))
-    }));
+    return (reports || []).map(r => formatZReportRow(r, getItems.all(r.id)));
   }
 };
 
@@ -669,80 +671,12 @@ export const getZReportByDate = async (userId, date) => {
       .eq('z_report_id', report.id);
     if (itemErr) throw itemErr;
 
-    return {
-      id: report.id,
-      date: report.date,
-      reportNumber: report.report_number,
-      closingTime: report.closing_time,
-      storeName: report.store_name,
-      registerId: report.register_id,
-      grossSales: parseFloat(report.gross_sales) || 0,
-      netSales: parseFloat(report.net_sales) || 0,
-      discount: parseFloat(report.discount) || 0,
-      taxTotal: parseFloat(report.tax_total) || 0,
-      totalItemsSold: parseInt(report.total_items_sold, 10) || 0,
-      paymentBreakdown: {
-        cash: parseFloat(report.payment_cash) || 0,
-        upi: parseFloat(report.payment_upi) || 0,
-        card: parseFloat(report.payment_card) || 0
-      },
-      rawImageUrl: report.raw_image_url,
-      notes: report.notes,
-      items: (items || []).map(i => ({
-        id: i.id,
-        name: i.product_name,
-        productName: i.product_name,
-        hsn: i.hsn_code,
-        hsnCode: i.hsn_code,
-        quantity: i.quantity,
-        qty: i.quantity,
-        unit: i.unit || 'pcs',
-        price: parseFloat(i.unit_price) || 0,
-        unitPrice: parseFloat(i.unit_price) || 0,
-        total: parseFloat(i.line_total) || 0,
-        lineTotal: parseFloat(i.line_total) || 0,
-        taxRate: parseFloat(i.tax_rate) || 18
-      }))
-    };
+    return formatZReportRow(report, items || []);
   } else {
     const r = db.prepare('SELECT * FROM z_reports WHERE user_id = ? AND date = ?').get(userId, date);
     if (!r) return null;
     const items = db.prepare('SELECT * FROM z_report_items WHERE z_report_id = ?').all(r.id);
-    return {
-      id: r.id,
-      date: r.date,
-      reportNumber: r.report_number,
-      closingTime: r.closing_time,
-      storeName: r.store_name,
-      registerId: r.register_id,
-      grossSales: parseFloat(r.gross_sales) || 0,
-      netSales: parseFloat(r.net_sales) || 0,
-      discount: parseFloat(r.discount) || 0,
-      taxTotal: parseFloat(r.tax_total) || 0,
-      totalItemsSold: parseInt(r.total_items_sold, 10) || 0,
-      paymentBreakdown: {
-        cash: parseFloat(r.payment_cash) || 0,
-        upi: parseFloat(r.payment_upi) || 0,
-        card: parseFloat(r.payment_card) || 0
-      },
-      rawImageUrl: r.raw_image_url,
-      notes: r.notes,
-      items: items.map(i => ({
-        id: i.id,
-        name: i.product_name,
-        productName: i.product_name,
-        hsn: i.hsn_code,
-        hsnCode: i.hsn_code,
-        quantity: i.quantity,
-        qty: i.quantity,
-        unit: i.unit || 'pcs',
-        price: parseFloat(i.unit_price) || 0,
-        unitPrice: parseFloat(i.unit_price) || 0,
-        total: parseFloat(i.line_total) || 0,
-        lineTotal: parseFloat(i.line_total) || 0,
-        taxRate: parseFloat(i.tax_rate) || 18
-      }))
-    };
+    return formatZReportRow(r, items);
   }
 };
 
@@ -773,17 +707,105 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
     : (reportData.newProducts || []);
 
   const targetDate = reportData.date || new Date().toISOString().split('T')[0];
-  const reportId = reportData.id || `z-${targetDate}-${Date.now().toString().slice(-4)}`;
+  let reportId = reportData.id || `z-${targetDate}-${Date.now().toString().slice(-4)}`;
 
-  const paymentCash = parseFloat(reportData.paymentBreakdown?.cash ?? reportData.paymentCash) || 0;
-  const paymentUpi = parseFloat(reportData.paymentBreakdown?.upi ?? reportData.paymentUpi) || 0;
-  const paymentCard = parseFloat(reportData.paymentBreakdown?.card ?? reportData.paymentCard) || 0;
-  const grossSales = parseFloat(reportData.grossSales) || 0;
-  const netSales = parseFloat(reportData.netSales) || 0;
-  const discount = parseFloat(reportData.discount) || 0;
-  const taxTotal = parseFloat(reportData.taxTotal) || 0;
-  const totalItemsSold = parseInt(reportData.totalItemsSold, 10) || 
-    (items.reduce((acc, i) => acc + (parseInt(i.quantity || i.qty, 10) || 1), 0));
+  // Persist any explicit aliases provided during review
+  if (Array.isArray(reportData.aliasesToSave)) {
+    for (const al of reportData.aliasesToSave) {
+      if (al?.productId && al?.aliasName) {
+        await upsertProductAlias(reportData.userId, al.productId, al.aliasName);
+      }
+    }
+  }
+
+  let workingItems = [...(items || [])];
+  let paymentCash = parseFloat(reportData.paymentBreakdown?.cash ?? reportData.paymentCash) || 0;
+  let paymentUpi = parseFloat(reportData.paymentBreakdown?.upi ?? reportData.paymentUpi) || 0;
+  let paymentCard = parseFloat(reportData.paymentBreakdown?.card ?? reportData.paymentCard) || 0;
+  let grossSales = parseFloat(reportData.grossSales) || 0;
+  let netSales = parseFloat(reportData.netSales) || 0;
+  let discount = parseFloat(reportData.discount) || 0;
+  let taxTotal = parseFloat(reportData.taxTotal) || 0;
+  let reportNumber = reportData.reportNumber || 'Z-Report';
+
+  const aliases = await getProductAliases(reportData.userId);
+  const aliasMap = new Map(aliases.map(a => [a.normalizedAlias, a.productId]));
+
+  // Preload catalog lookup so mergeMode resolves product_id consistently between existing and incoming lines
+  let catalogRows = [];
+  if (isSupabaseEnabled()) {
+    const { data } = await supabase
+      .from('products')
+      .select('id, name, price, stock, hsn_code, category, unit, tax_rate')
+      .eq('user_id', reportData.userId);
+    catalogRows = data || [];
+  } else {
+    catalogRows = db.prepare('SELECT id, name, price, stock, hsn_code, category, unit, tax_rate FROM products WHERE user_id = ?').all(reportData.userId);
+  }
+  const catalogByNamePre = new Map();
+  const catalogByIdPre = new Map();
+  catalogRows.forEach(p => {
+    catalogByNamePre.set(normalizeAliasKey(p.name), p);
+    catalogByIdPre.set(p.id, p);
+  });
+
+  // Same-date merge mode: combine incoming slip/bill into existing day's Z-Report
+  if (reportData.mergeMode === 'merge') {
+    const existing = await getZReportByDate(reportData.userId, targetDate);
+    if (existing) {
+      reportId = existing.id;
+      reportNumber = existing.reportNumber || reportNumber;
+      paymentCash = roundMoney((existing.paymentBreakdown?.cash || 0) + paymentCash);
+      paymentUpi = roundMoney((existing.paymentBreakdown?.upi || 0) + paymentUpi);
+      paymentCard = roundMoney((existing.paymentBreakdown?.card || 0) + paymentCard);
+      grossSales = roundMoney((existing.grossSales || 0) + grossSales);
+      discount = roundMoney((existing.discount || 0) + discount);
+      netSales = roundMoney((existing.netSales || 0) + netSales);
+      taxTotal = roundMoney((existing.taxTotal || 0) + taxTotal);
+
+      const mergedMap = new Map();
+      const pushMerged = (it) => {
+        const normName = normalizeAliasKey(it.productName || it.name);
+        const resolvedId = it.productId || aliasMap.get(normName) || catalogByNamePre.get(normName)?.id || null;
+        const key = resolvedId ? `id:${resolvedId}` : `name:${normName}`;
+        if (!key || key === 'name:') return;
+        const qty = parseDecimalQty(it.quantity ?? it.qty, 1);
+        const lTotal = parseFloat(it.lineTotal ?? it.total) || 0;
+        const uPrice = parseFloat(it.unitPrice ?? it.price) || 0;
+
+        if (!mergedMap.has(key)) {
+          mergedMap.set(key, {
+            ...it,
+            productId: resolvedId,
+            quantity: qty,
+            unitPrice: uPrice,
+            lineTotal: lTotal
+          });
+        } else {
+          const cur = mergedMap.get(key);
+          const nextQty = roundQty(cur.quantity + qty);
+          const nextTotal = roundMoney(cur.lineTotal + lTotal);
+          const samePrice = Math.abs((cur.unitPrice || 0) - uPrice) < 0.01;
+          mergedMap.set(key, {
+            ...cur,
+            productId: resolvedId || cur.productId,
+            quantity: nextQty,
+            lineTotal: nextTotal,
+            unitPrice: samePrice ? cur.unitPrice : (nextQty > 0 ? roundMoney(nextTotal / nextQty) : cur.unitPrice)
+          });
+        }
+      };
+
+      (existing.items || []).forEach(pushMerged);
+      workingItems.forEach(pushMerged);
+      workingItems = Array.from(mergedMap.values());
+    }
+  }
+
+  const computedItemQty = roundQty(workingItems.reduce((acc, i) => acc + parseDecimalQty(i.quantity ?? i.qty, 1), 0));
+  const totalItemsSold = reportData.mergeMode === 'merge'
+    ? computedItemQty
+    : (parseDecimalQty(reportData.totalItemsSold, 0) || computedItemQty);
 
   if (isSupabaseEnabled()) {
     // 1. Atomically purge any existing report and items for this date OR with this ID to prevent unique constraint collision
@@ -802,10 +824,8 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
       await supabase.from('z_report_items').delete().in('z_report_id', idsToPurge);
       await supabase.from('z_reports').delete().in('id', idsToPurge);
     }
-    // Delete any remaining report for this date
     await supabase.from('z_reports').delete().eq('user_id', reportData.userId).eq('date', targetDate);
 
-    // Also clean up any trash entry for this date
     try {
       db.prepare('DELETE FROM z_reports_trash WHERE user_id = ? AND date = ?').run(reportData.userId, targetDate);
     } catch (e) {}
@@ -815,7 +835,7 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
       id: reportId,
       user_id: reportData.userId,
       date: targetDate,
-      report_number: reportData.reportNumber || 'Z-Report',
+      report_number: reportNumber,
       closing_time: reportData.closingTime || '21:30',
       store_name: reportData.storeName || 'Retail Store',
       register_id: reportData.registerId || 'REG-01',
@@ -839,59 +859,32 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
       .eq('user_id', reportData.userId);
 
     const prodMap = new Map();
-    (existingProds || []).forEach(p => prodMap.set((p.name || '').toLowerCase().trim(), p));
+    const prodById = new Map();
+    (existingProds || []).forEach(p => {
+      prodMap.set((p.name || '').toLowerCase().trim(), p);
+      prodById.set(p.id, p);
+    });
 
-    // 4. Insert line items with guaranteed unique primary keys
-    if (items.length > 0) {
-      const formattedItems = items.map((i, idx) => {
-        const rawName = (i.productName || i.name || '').trim();
-        const key = rawName.toLowerCase();
-        // Holy Grail: Inherit curated details (HSN, GST rate, Unit) from catalog if product matches
-        const catalogMatch = prodMap.get(key);
-        const resolvedName = catalogMatch ? catalogMatch.name : (rawName || 'Item');
-        const resolvedHsn = catalogMatch?.hsn_code || i.hsnCode || i.hsn || '999999';
-        const resolvedTax = catalogMatch?.tax_rate ?? (parseFloat(i.taxRate) || 18);
-        const resolvedUnit = catalogMatch?.unit || i.unit || 'pcs';
-
-        return {
-          id: `item-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 9)}`,
-          z_report_id: reportId,
-          user_id: reportData.userId,
-          product_name: resolvedName,
-          hsn_code: resolvedHsn,
-          quantity: parseInt(i.quantity || i.qty, 10) || 1,
-          unit: resolvedUnit,
-          unit_price: parseFloat(i.unitPrice || i.price) || 0,
-          line_total: parseFloat(i.lineTotal || i.total) || 0,
-          tax_rate: resolvedTax
-        };
-      });
-      const { error: itemErr } = await supabase.from('z_report_items').insert(formattedItems);
-      if (itemErr) throw itemErr;
-    }
-
-    // 5. Process user-reviewed / manually categorized new products
-    // Holy Grail Principle: Existing catalog products must never be overwritten or modified by receipt scans!
-    // Only genuinely new items (not merged into existing varieties) get inserted into the catalog.
+    // 4. Process user-reviewed / manually categorized new products first so new items can link product_id
     if (configuredProducts.length > 0) {
       for (const prod of configuredProducts) {
         if (prod.addToCatalog === false || prod.action === 'merge') continue;
         const prodName = (prod.name || prod.productName || '').trim();
         if (!prodName || isNoiseName(prodName)) continue;
         const key = prodName.toLowerCase();
-
-        // If it already exists in the catalog, DO NOT alter its details (Holy Grail)
         if (prodMap.has(key)) continue;
 
         const uPrice = parseFloat(prod.price || prod.unitPrice) || 0;
         const cPrice = parseFloat(prod.costPrice) || Math.round(uPrice * 0.7);
         const hsn = prod.hsnCode || prod.hsn || '999999';
-        const tax = parseFloat(prod.taxRate) || 18;
+        const tax = prod.taxRate !== undefined && prod.taxRate !== null ? parseFloat(prod.taxRate) : 5;
         const unit = prod.unit || 'pcs';
         const category = (prod.category || 'General').trim();
         const stock = parseInt(prod.stock, 10) || 50;
 
-        const newProdId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+        const newProdId = prod.id && !prod.id.startsWith('new-prod-')
+          ? prod.id
+          : `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         await supabase.from('products').insert([{
           id: newProdId,
           user_id: reportData.userId,
@@ -904,8 +897,44 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
           category,
           stock
         }]);
-        prodMap.set(key, { id: newProdId, name: prodName, price: uPrice, hsn_code: hsn, category, unit, tax_rate: tax });
+        const newProdObj = { id: newProdId, name: prodName, price: uPrice, hsn_code: hsn, category, unit, tax_rate: tax };
+        prodMap.set(key, newProdObj);
+        prodById.set(newProdId, newProdObj);
       }
+    }
+
+    // 5. Insert line items with product_id and decimal quantities
+    if (workingItems.length > 0) {
+      const formattedItems = workingItems.map((i, idx) => {
+        const rawName = (i.productName || i.name || '').trim();
+        const key = normalizeAliasKey(rawName);
+        const aliasTargetId = aliasMap.get(key);
+        const catalogMatch = (i.productId && prodById.get(i.productId)) ||
+          (aliasTargetId && prodById.get(aliasTargetId)) ||
+          prodMap.get(key);
+
+        const resolvedProductId = catalogMatch?.id || i.productId || null;
+        const resolvedName = catalogMatch ? catalogMatch.name : (rawName || 'Item');
+        const resolvedHsn = catalogMatch?.hsn_code || i.hsnCode || i.hsn || '999999';
+        const resolvedTax = catalogMatch?.tax_rate ?? (i.taxRate !== undefined && i.taxRate !== null ? parseFloat(i.taxRate) : 18);
+        const resolvedUnit = catalogMatch?.unit || i.unit || 'pcs';
+
+        return {
+          id: `item-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 9)}`,
+          z_report_id: reportId,
+          user_id: reportData.userId,
+          product_id: resolvedProductId,
+          product_name: resolvedName,
+          hsn_code: resolvedHsn,
+          quantity: parseDecimalQty(i.quantity ?? i.qty, 1),
+          unit: resolvedUnit,
+          unit_price: parseFloat(i.unitPrice ?? i.price) || 0,
+          line_total: parseFloat(i.lineTotal ?? i.total) || 0,
+          tax_rate: resolvedTax
+        };
+      });
+      const { error: itemErr } = await supabase.from('z_report_items').insert(formattedItems);
+      if (itemErr) throw itemErr;
     }
 
     return getZReportByDate(reportData.userId, targetDate);
@@ -932,7 +961,7 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
       reportId,
       reportData.userId,
       targetDate,
-      reportData.reportNumber || 'Z-Report',
+      reportNumber,
       reportData.closingTime || '21:30',
       reportData.storeName || 'Retail Store',
       reportData.registerId || 'REG-01',
@@ -948,44 +977,15 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
       reportData.notes || null
     );
 
-    // Fetch existing catalog products for SQLite to uphold Holy Grail
     const existingProds = db.prepare('SELECT id, name, price, stock, hsn_code, category, unit, tax_rate FROM products WHERE user_id = ?').all(reportData.userId);
     const prodMap = new Map();
-    existingProds.forEach(p => prodMap.set((p.name || '').toLowerCase().trim(), p));
-
-    const insertItem = db.prepare(`
-      INSERT INTO z_report_items (id, z_report_id, user_id, product_name, hsn_code, quantity, unit, unit_price, line_total, tax_rate)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    items.forEach((item, idx) => {
-      const rawName = (item.productName || item.name || '').trim();
-      const key = rawName.toLowerCase();
-      const catalogMatch = prodMap.get(key);
-      const resolvedName = catalogMatch ? catalogMatch.name : (rawName || 'Item');
-      const resolvedHsn = catalogMatch?.hsn_code || item.hsnCode || item.hsn || '999999';
-      const resolvedTax = catalogMatch?.tax_rate ?? (parseFloat(item.taxRate) || 18);
-      const resolvedUnit = catalogMatch?.unit || item.unit || 'pcs';
-      const uPrice = parseFloat(item.unitPrice || item.price) || 0;
-      const qty = parseInt(item.quantity || item.qty, 10) || 1;
-      const lTotal = parseFloat(item.lineTotal || item.total) || 0;
-
-      insertItem.run(
-        `item-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 9)}`,
-        reportId,
-        reportData.userId,
-        resolvedName,
-        resolvedHsn,
-        qty,
-        resolvedUnit,
-        uPrice,
-        lTotal,
-        resolvedTax
-      );
+    const prodById = new Map();
+    existingProds.forEach(p => {
+      prodMap.set((p.name || '').toLowerCase().trim(), p);
+      prodById.set(p.id, p);
     });
 
-    // Process user-reviewed / manually categorized new products for SQLite
-    // Holy Grail: DO NOT overwrite existing products. Only insert genuinely new items.
+    // Process new catalog products first so items can link product_id
     if (configuredProducts.length > 0) {
       const insertNewProd = db.prepare(`
         INSERT INTO products (id, user_id, name, hsn_code, price, cost_price, tax_rate, unit, category, stock)
@@ -997,32 +997,62 @@ export const createZReport = async (reportData, items = [], newProducts = []) =>
         const prodName = (prod.name || prod.productName || '').trim();
         if (!prodName || isNoiseName(prodName)) continue;
         const key = prodName.toLowerCase();
-        if (prodMap.has(key)) continue; // Holy Grail: Existing product remains untouched
+        if (prodMap.has(key)) continue;
 
         const uPrice = parseFloat(prod.price || prod.unitPrice) || 0;
         const cPrice = parseFloat(prod.costPrice) || Math.round(uPrice * 0.7);
         const hsn = prod.hsnCode || prod.hsn || '999999';
-        const tax = parseFloat(prod.taxRate) || 18;
+        const tax = prod.taxRate !== undefined && prod.taxRate !== null ? parseFloat(prod.taxRate) : 5;
         const unit = prod.unit || 'pcs';
         const category = (prod.category || 'General').trim();
         const stock = parseInt(prod.stock, 10) || 50;
 
-        const newId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-        insertNewProd.run(
-          newId,
-          reportData.userId,
-          prodName,
-          hsn,
-          uPrice,
-          cPrice,
-          tax,
-          unit,
-          category,
-          stock
-        );
-        prodMap.set(key, { id: newId, name: prodName, price: uPrice, hsn_code: hsn, category, unit, tax_rate: tax });
+        const newId = prod.id && !prod.id.startsWith('new-prod-')
+          ? prod.id
+          : `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+        insertNewProd.run(newId, reportData.userId, prodName, hsn, uPrice, cPrice, tax, unit, category, stock);
+        const newProdObj = { id: newId, name: prodName, price: uPrice, hsn_code: hsn, category, unit, tax_rate: tax };
+        prodMap.set(key, newProdObj);
+        prodById.set(newId, newProdObj);
       }
     }
+
+    const insertItem = db.prepare(`
+      INSERT INTO z_report_items (id, z_report_id, user_id, product_id, product_name, hsn_code, quantity, unit, unit_price, line_total, tax_rate)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    workingItems.forEach((item, idx) => {
+      const rawName = (item.productName || item.name || '').trim();
+      const key = normalizeAliasKey(rawName);
+      const aliasTargetId = aliasMap.get(key);
+      const catalogMatch = (item.productId && prodById.get(item.productId)) ||
+        (aliasTargetId && prodById.get(aliasTargetId)) ||
+        prodMap.get(key);
+
+      const resolvedProductId = catalogMatch?.id || item.productId || null;
+      const resolvedName = catalogMatch ? catalogMatch.name : (rawName || 'Item');
+      const resolvedHsn = catalogMatch?.hsn_code || item.hsnCode || item.hsn || '999999';
+      const resolvedTax = catalogMatch?.tax_rate ?? (item.taxRate !== undefined && item.taxRate !== null ? parseFloat(item.taxRate) : 18);
+      const resolvedUnit = catalogMatch?.unit || item.unit || 'pcs';
+      const uPrice = parseFloat(item.unitPrice ?? item.price) || 0;
+      const qty = parseDecimalQty(item.quantity ?? item.qty, 1);
+      const lTotal = parseFloat(item.lineTotal ?? item.total) || 0;
+
+      insertItem.run(
+        `item-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 9)}`,
+        reportId,
+        reportData.userId,
+        resolvedProductId,
+        resolvedName,
+        resolvedHsn,
+        qty,
+        resolvedUnit,
+        uPrice,
+        lTotal,
+        resolvedTax
+      );
+    });
 
     return getZReportByDate(reportData.userId, targetDate);
   }
@@ -1062,7 +1092,7 @@ export const deleteZReport = async (idOrDate, userId) => {
         netSales: parseFloat(rep.net_sales) || 0,
         discount: parseFloat(rep.discount) || 0,
         taxTotal: parseFloat(rep.tax_total) || 0,
-        totalItemsSold: parseInt(rep.total_items_sold, 10) || 0,
+        totalItemsSold: roundQty(parseFloat(rep.total_items_sold) || 0),
         paymentBreakdown: {
           cash: parseFloat(rep.payment_cash) || 0,
           upi: parseFloat(rep.payment_upi) || 0,
@@ -1070,21 +1100,7 @@ export const deleteZReport = async (idOrDate, userId) => {
         },
         rawImageUrl: rep.raw_image_url,
         notes: rep.notes,
-        items: (existingItems || []).map(i => ({
-          id: i.id,
-          name: i.product_name,
-          productName: i.product_name,
-          hsn: i.hsn_code,
-          hsnCode: i.hsn_code,
-          quantity: i.quantity,
-          qty: i.quantity,
-          unit: i.unit || 'pcs',
-          price: parseFloat(i.unit_price) || 0,
-          unitPrice: parseFloat(i.unit_price) || 0,
-          total: parseFloat(i.line_total) || 0,
-          lineTotal: parseFloat(i.line_total) || 0,
-          taxRate: parseFloat(i.tax_rate) || 18
-        }))
+        items: (existingItems || []).map(formatZReportItem)
       };
 
       // Also persist to SQLite trash table as server-side safety net
@@ -1136,7 +1152,7 @@ export const deleteZReport = async (idOrDate, userId) => {
         netSales: parseFloat(r.net_sales) || 0,
         discount: parseFloat(r.discount) || 0,
         taxTotal: parseFloat(r.tax_total) || 0,
-        totalItemsSold: parseInt(r.total_items_sold, 10) || 0,
+        totalItemsSold: roundQty(parseFloat(r.total_items_sold) || 0),
         paymentBreakdown: {
           cash: parseFloat(r.payment_cash) || 0,
           upi: parseFloat(r.payment_upi) || 0,
@@ -1144,21 +1160,7 @@ export const deleteZReport = async (idOrDate, userId) => {
         },
         rawImageUrl: r.raw_image_url,
         notes: r.notes,
-        items: items.map(i => ({
-          id: i.id,
-          name: i.product_name,
-          productName: i.product_name,
-          hsn: i.hsn_code,
-          hsnCode: i.hsn_code,
-          quantity: i.quantity,
-          qty: i.quantity,
-          unit: i.unit || 'pcs',
-          price: parseFloat(i.unit_price) || 0,
-          unitPrice: parseFloat(i.unit_price) || 0,
-          total: parseFloat(i.line_total) || 0,
-          lineTotal: parseFloat(i.line_total) || 0,
-          taxRate: parseFloat(i.tax_rate) || 18
-        }))
+        items: items.map(formatZReportItem)
       };
 
       try {
@@ -1985,5 +1987,253 @@ export const bulkSync = async (userId, products = [], zReports = []) => {
     stats: { addedProducts, addedReports },
     products: updatedProducts,
     zReports: updatedReports
+  };
+};
+
+// -------------------------------------------------------------
+// PRODUCT ALIASES & HISTORICAL RECONCILIATION
+// -------------------------------------------------------------
+
+const formatAliasRow = (a) => ({
+  id: a.id,
+  userId: a.user_id,
+  productId: a.product_id,
+  aliasName: a.alias_name,
+  normalizedAlias: a.normalized_alias,
+  createdAt: a.created_at
+});
+
+export const getProductAliases = async (userId) => {
+  if (!userId) return [];
+  if (isSupabaseEnabled()) {
+    const { data, error } = await supabase
+      .from('product_aliases')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+    if (error) {
+      console.warn('Supabase product_aliases query warning:', error.message);
+      return [];
+    }
+    return (data || []).map(formatAliasRow);
+  } else {
+    const rows = db.prepare('SELECT * FROM product_aliases WHERE user_id = ? ORDER BY created_at DESC').all(userId);
+    return rows.map(formatAliasRow);
+  }
+};
+
+export const upsertProductAlias = async (userId, productId, aliasName) => {
+  const cleanAlias = (aliasName || '').trim();
+  const norm = normalizeAliasKey(cleanAlias);
+  if (!userId || !productId || !norm) return null;
+
+  const id = `alias-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+
+  if (isSupabaseEnabled()) {
+    const { data: existing } = await supabase
+      .from('product_aliases')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('normalized_alias', norm)
+      .maybeSingle();
+
+    if (existing) {
+      const { data, error } = await supabase
+        .from('product_aliases')
+        .update({ product_id: productId, alias_name: cleanAlias })
+        .eq('id', existing.id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      return formatAliasRow(data);
+    }
+
+    const { data, error } = await supabase
+      .from('product_aliases')
+      .insert([{
+        id,
+        user_id: userId,
+        product_id: productId,
+        alias_name: cleanAlias,
+        normalized_alias: norm
+      }])
+      .select('*')
+      .single();
+    if (error) throw error;
+    return formatAliasRow(data);
+  } else {
+    const existing = db.prepare('SELECT * FROM product_aliases WHERE user_id = ? AND normalized_alias = ?').get(userId, norm);
+    if (existing) {
+      db.prepare('UPDATE product_aliases SET product_id = ?, alias_name = ? WHERE id = ?')
+        .run(productId, cleanAlias, existing.id);
+      return formatAliasRow({ ...existing, product_id: productId, alias_name: cleanAlias });
+    }
+    db.prepare(`
+      INSERT INTO product_aliases (id, user_id, product_id, alias_name, normalized_alias)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(id, userId, productId, cleanAlias, norm);
+    return formatAliasRow({
+      id,
+      user_id: userId,
+      product_id: productId,
+      alias_name: cleanAlias,
+      normalized_alias: norm,
+      created_at: new Date().toISOString()
+    });
+  }
+};
+
+export const deleteProductAlias = async (id, userId) => {
+  if (!id || !userId) return;
+  if (isSupabaseEnabled()) {
+    const { error } = await supabase.from('product_aliases').delete().eq('id', id).eq('user_id', userId);
+    if (error) throw error;
+  } else {
+    db.prepare('DELETE FROM product_aliases WHERE id = ? AND user_id = ?').run(id, userId);
+  }
+};
+
+export const auditReconciliation = async (userId) => {
+  const [products, zReports, aliases] = await Promise.all([
+    getProducts(userId),
+    getZReports(userId, null, 500),
+    getProductAliases(userId)
+  ]);
+  return buildHistoricalAudit(products, zReports, aliases);
+};
+
+export const applyReconciliation = async (userId, { duplicateMerges = [], aliasLinks = [], itemFixIds = [] } = {}) => {
+  let mergedCount = 0;
+  let aliasedCount = 0;
+  let fixedItemsCount = 0;
+
+  // 1. Merge selected duplicate products
+  for (const m of (duplicateMerges || [])) {
+    if (m?.sourceProductId && m?.targetProductId && m.sourceProductId !== m.targetProductId) {
+      await mergeProducts(userId, m.sourceProductId, m.targetProductId, m.options || { combineStock: true });
+      mergedCount++;
+    }
+  }
+
+  // 2. Link selected unlinked OCR/receipt aliases & optionally update historical items
+  const products = await getProducts(userId);
+  const prodById = new Map(products.map(p => [p.id, p]));
+
+  for (const al of (aliasLinks || [])) {
+    if (!al?.aliasName || !al?.productId) continue;
+    const targetProd = prodById.get(al.productId);
+    if (!targetProd) continue;
+
+    await upsertProductAlias(userId, targetProd.id, al.aliasName);
+    aliasedCount++;
+
+    if (al.reassignHistorical !== false) {
+      if (isSupabaseEnabled()) {
+        await supabase
+          .from('z_report_items')
+          .update({
+            product_id: targetProd.id,
+            product_name: targetProd.name,
+            hsn_code: targetProd.hsnCode,
+            tax_rate: targetProd.taxRate,
+            unit: targetProd.unit
+          })
+          .eq('user_id', userId)
+          .ilike('product_name', al.aliasName.trim());
+      } else {
+        db.prepare(`
+          UPDATE z_report_items
+          SET product_id = ?, product_name = ?, hsn_code = ?, tax_rate = ?, unit = ?
+          WHERE user_id = ? AND LOWER(TRIM(product_name)) = LOWER(TRIM(?))
+        `).run(targetProd.id, targetProd.name, targetProd.hsnCode, targetProd.taxRate, targetProd.unit, userId, al.aliasName);
+      }
+    }
+  }
+
+  // 3. Apply selected historical price / decimal-quantity item fixes
+  if (Array.isArray(itemFixIds) && itemFixIds.length > 0) {
+    const audit = await auditReconciliation(userId);
+    const fixSet = new Set(itemFixIds);
+    const fixesToApply = (audit.itemFixes || []).filter(f => fixSet.has(f.id));
+    const affectedReportIds = new Set();
+
+    for (const fix of fixesToApply) {
+      if (!fix.itemId) continue;
+      if (isSupabaseEnabled()) {
+        await supabase
+          .from('z_report_items')
+          .update({
+            product_id: fix.productId,
+            product_name: fix.productName,
+            hsn_code: fix.after.hsnCode,
+            quantity: fix.after.quantity,
+            unit_price: fix.after.unitPrice,
+            line_total: fix.after.lineTotal,
+            tax_rate: fix.after.taxRate
+          })
+          .eq('id', fix.itemId)
+          .eq('user_id', userId);
+      } else {
+        db.prepare(`
+          UPDATE z_report_items
+          SET product_id = ?, product_name = ?, hsn_code = ?, quantity = ?, unit_price = ?, line_total = ?, tax_rate = ?
+          WHERE id = ? AND user_id = ?
+        `).run(
+          fix.productId,
+          fix.productName,
+          fix.after.hsnCode,
+          fix.after.quantity,
+          fix.after.unitPrice,
+          fix.after.lineTotal,
+          fix.after.taxRate,
+          fix.itemId,
+          userId
+        );
+      }
+      affectedReportIds.add(fix.reportId);
+      fixedItemsCount++;
+    }
+
+    // Recalculate parent report totals cleanly when items changed
+    for (const repId of affectedReportIds) {
+      if (isSupabaseEnabled()) {
+        const { data: repItems } = await supabase
+          .from('z_report_items')
+          .select('quantity, line_total')
+          .eq('z_report_id', repId);
+        const { data: rep } = await supabase
+          .from('z_reports')
+          .select('discount')
+          .eq('id', repId)
+          .maybeSingle();
+
+        const totalQty = roundQty((repItems || []).reduce((acc, it) => acc + parseDecimalQty(it.quantity, 1), 0));
+        const gross = roundMoney((repItems || []).reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0));
+        const net = Math.max(0, roundMoney(gross - (parseFloat(rep?.discount) || 0)));
+
+        await supabase
+          .from('z_reports')
+          .update({ total_items_sold: totalQty, gross_sales: gross, net_sales: net })
+          .eq('id', repId)
+          .eq('user_id', userId);
+      } else {
+        const repItems = db.prepare('SELECT quantity, line_total FROM z_report_items WHERE z_report_id = ?').all(repId);
+        const rep = db.prepare('SELECT discount FROM z_reports WHERE id = ?').get(repId);
+        const totalQty = roundQty(repItems.reduce((acc, it) => acc + parseDecimalQty(it.quantity, 1), 0));
+        const gross = roundMoney(repItems.reduce((acc, it) => acc + (parseFloat(it.line_total) || 0), 0));
+        const net = Math.max(0, roundMoney(gross - (parseFloat(rep?.discount) || 0)));
+
+        db.prepare('UPDATE z_reports SET total_items_sold = ?, gross_sales = ?, net_sales = ? WHERE id = ? AND user_id = ?')
+          .run(totalQty, gross, net, repId, userId);
+      }
+    }
+  }
+
+  return {
+    stats: { mergedCount, aliasedCount, fixedItemsCount },
+    products: await getProducts(userId),
+    zReports: await getZReports(userId),
+    aliases: await getProductAliases(userId),
+    audit: await auditReconciliation(userId)
   };
 };
