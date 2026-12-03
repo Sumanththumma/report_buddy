@@ -20,7 +20,9 @@ import {
   CreditCard,
   Download,
   Sparkles,
-  ArrowRight
+  ArrowRight,
+  Landmark,
+  QrCode
 } from 'lucide-react';
 import {
   INDIAN_STATE_OPTIONS,
@@ -47,7 +49,7 @@ const STATUS_BADGES = {
   Cancelled: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800/60'
 };
 
-export const B2BInvoicesTab = () => {
+export const B2BInvoicesTab = ({ onOpenSettings }) => {
   const {
     products,
     b2bCustomers,
@@ -526,7 +528,18 @@ export const B2BInvoicesTab = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800 hover:border-neutral-400 text-neutral-800 dark:text-zinc-200 font-display font-semibold text-xs flex items-center gap-1.5 shadow-2xs"
+              title="Configure Bank Account, IFSC, Branch & UPI QR"
+            >
+              <Landmark className="w-3.5 h-3.5 text-rust-600 dark:text-rust-400" />
+              Bank &amp; UPI QR
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openBuyerModal('add')}
@@ -545,6 +558,25 @@ export const B2BInvoicesTab = () => {
           </button>
         </div>
       </div>
+
+      {/* Prompt to configure Bank Account & UPI QR if missing */}
+      {!shopProfile.bankAccountNo && !shopProfile.upiId && onOpenSettings && (
+        <div className="bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
+            <QrCode className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              Add your <strong>Bank Account, IFSC, Branch &amp; UPI ID</strong> so buyers see payment details and a scannable <strong>UPI QR Code</strong> on every B2B Tax Invoice.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-bold text-[11px] shrink-0 self-start sm:self-auto"
+          >
+            Configure Bank &amp; UPI
+          </button>
+        </div>
+      )}
 
       {/* Sub-view Switcher */}
       <div className="flex items-center justify-between gap-3 flex-wrap">

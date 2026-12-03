@@ -315,11 +315,42 @@ export const generateInvoiceWhatsAppText = (invoice, shopProfile = {}) => {
   if ((invoice.paidAmount || 0) > 0) {
     text += `✅ *Paid:* ${currency}${invoice.paidAmount.toFixed(2)} | *Balance Due:* ${currency}${balance.toFixed(2)}\n`;
   }
-  if (shopProfile.upiId || shopProfile.bankAccountNo) {
-    text += `\n🏦 *Payment Info:*\n`;
-    if (shopProfile.bankName) text += `Bank: ${shopProfile.bankName} | A/C: ${shopProfile.bankAccountNo} | IFSC: ${shopProfile.bankIfsc}\n`;
+  if (shopProfile.upiId || shopProfile.bankAccountNo || shopProfile.bankName) {
+    text += `\n🏦 *Bank & UPI Payment Info:*\n`;
+    if (shopProfile.bankName) {
+      text += `Bank: ${shopProfile.bankName}${shopProfile.bankBranch ? ` (${shopProfile.bankBranch})` : ''}\n`;
+    }
+    if (shopProfile.bankAccountNo) text += `A/C No: ${shopProfile.bankAccountNo}\n`;
+    if (shopProfile.bankIfsc) text += `IFSC: ${shopProfile.bankIfsc}\n`;
     if (shopProfile.upiId) text += `UPI ID: ${shopProfile.upiId}\n`;
   }
   text += `\n_Generated via RetailKhata_`;
   return text;
+};
+
+/**
+ * Builds an NPCI-compliant UPI deep link URI for dynamic invoice QR generation.
+ * Standard format: upi://pay?pa=<VPA>&pn=<Name>&am=<Amount>&cu=INR&tn=<Note>
+ */
+export const buildUpiPaymentUri = (invoice = {}, shopProfile = {}) => {
+  const upiId = (shopProfile.upiId || '').trim();
+  if (!upiId) return '';
+
+  const payeeName = (shopProfile.name || 'Merchant').trim();
+  const grandTotal = parseFloat(invoice.grandTotal) || 0;
+  const paidAmount = parseFloat(invoice.paidAmount) || 0;
+  const balanceDue = Math.max(0, grandTotal - paidAmount);
+
+  const params = new URLSearchParams();
+  params.set('pa', upiId);
+  params.set('pn', payeeName);
+  if (invoice.invoiceNumber) {
+    params.set('tn', `Invoice ${invoice.invoiceNumber}`);
+  }
+  if (balanceDue > 0 && invoice.status !== 'Paid' && invoice.status !== 'Cancelled') {
+    params.set('am', balanceDue.toFixed(2));
+  }
+  params.set('cu', 'INR');
+
+  return `upi://pay?${params.toString()}`;
 };

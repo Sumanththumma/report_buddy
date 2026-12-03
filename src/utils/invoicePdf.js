@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { numberToIndianWords, getStateFromGstinOrCode } from './b2bInvoiceUtils.js';
+import QRCode from 'qrcode';
+import { numberToIndianWords, getStateFromGstinOrCode, buildUpiPaymentUri } from './b2bInvoiceUtils.js';
 
 const getPdfCurrency = (currency) => {
   if (!currency || currency === '₹') return 'Rs. ';
@@ -12,7 +13,7 @@ const fmtAmt = (val, cur) => `${cur}${(Number(val) || 0).toLocaleString('en-IN',
 /**
  * Generates and downloads an A4 Indian GST Tax Invoice PDF using jsPDF.
  */
-export const downloadInvoicePdf = (invoice, shopProfile = {}) => {
+export const downloadInvoicePdf = async (invoice, shopProfile = {}) => {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const cur = getPdfCurrency(shopProfile.currency);
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -202,28 +203,67 @@ export const downloadInvoicePdf = (invoice, shopProfile = {}) => {
   doc.text(wordLines, margin, leftY);
   leftY += wordLines.length * 4 + 3;
 
-  if (shopProfile.bankName || shopProfile.bankAccountNo || shopProfile.upiId) {
+  const hasBankInfo = Boolean(
+    shopProfile.bankName ||
+    shopProfile.bankAccountNo ||
+    shopProfile.bankIfsc ||
+    shopProfile.bankBranch ||
+    shopProfile.upiId
+  );
+
+  const upiUri = buildUpiPaymentUri(invoice, shopProfile);
+  let qrDataUrl = '';
+  if (upiUri) {
+    try {
+      qrDataUrl = await QRCode.toDataURL(upiUri, { width: 220, margin: 1 });
+    } catch {
+      qrDataUrl = '';
+    }
+  }
+
+  if (hasBankInfo) {
+    const bankLines = [];
+    if (shopProfile.bankName) bankLines.push(`Bank: ${shopProfile.bankName}`);
+    if (shopProfile.bankBranch) bankLines.push(`Branch: ${shopProfile.bankBranch}`);
+    if (shopProfile.bankAccountNo) bankLines.push(`A/C No: ${shopProfile.bankAccountNo}`);
+    if (shopProfile.bankIfsc) bankLines.push(`IFSC Code: ${shopProfile.bankIfsc}`);
+    if (shopProfile.upiId) bankLines.push(`UPI ID: ${shopProfile.upiId}`);
+
+    const qrSize = qrDataUrl ? 22 : 0;
+    const textAreaWidth = qrDataUrl ? leftWidth - qrSize - 8 : leftWidth - 6;
+    const boxHeight = Math.max(qrDataUrl ? 29 : 14, bankLines.length * 4 + 9);
+
+    doc.setDrawColor(212, 212, 216);
+    doc.setFillColor(249, 250, 251);
+    doc.roundedRect(margin, leftY, leftWidth, boxHeight, 1.5, 1.5, 'FD');
+
+    let bTextY = leftY + 4.8;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(113, 113, 122);
-    doc.text('BANK & PAYMENT DETAILS', margin, leftY);
-    leftY += 4;
+    doc.text('BANK & UPI PAYMENT DETAILS', margin + 3, bTextY);
+    bTextY += 4.2;
+
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.8);
     doc.setTextColor(24, 24, 27);
-    if (shopProfile.bankName) {
-      doc.text(`Bank: ${shopProfile.bankName}${shopProfile.bankBranch ? ` (${shopProfile.bankBranch})` : ''}`, margin, leftY);
-      leftY += 3.8;
+    bankLines.forEach((line) => {
+      const wrapped = doc.splitTextToSize(line, textAreaWidth);
+      doc.text(wrapped, margin + 3, bTextY);
+      bTextY += wrapped.length * 3.8;
+    });
+
+    if (qrDataUrl) {
+      const qrX = margin + leftWidth - qrSize - 3;
+      const qrY = leftY + 2.5;
+      doc.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.3);
+      doc.setTextColor(82, 82, 91);
+      doc.text('SCAN TO PAY', qrX + qrSize / 2, qrY + qrSize + 2.8, { align: 'center' });
     }
-    if (shopProfile.bankAccountNo) {
-      doc.text(`A/C No: ${shopProfile.bankAccountNo}${shopProfile.bankIfsc ? ` | IFSC: ${shopProfile.bankIfsc}` : ''}`, margin, leftY);
-      leftY += 3.8;
-    }
-    if (shopProfile.upiId) {
-      doc.text(`UPI ID: ${shopProfile.upiId}`, margin, leftY);
-      leftY += 3.8;
-    }
-    leftY += 2;
+
+    leftY += boxHeight + 4;
   }
 
   if (invoice.notes) {

@@ -17,8 +17,10 @@ const {
   getFinancialYearCode,
   getNextInvoiceNumber,
   calculateInvoiceTotals,
-  numberToIndianWords
+  numberToIndianWords,
+  buildUpiPaymentUri
 } = await import('../src/utils/b2bInvoiceUtils.js');
+const QRCode = (await import('qrcode')).default;
 
 const { calculateMonthlyGST, generateGSTR1CSV } = await import('../src/utils/gstCalculations.js');
 const db = (await import('../server/database.js')).default;
@@ -236,4 +238,19 @@ for (const suffix of ['', '-wal', '-shm']) {
 }
 
 console.log('✓ Test 6 Passed: SQLite B2B Customer & Invoice CRUD, Payments & Idempotent Stock Lifecycle');
+
+// 7. UPI Payment URI & QR Data URL Generation
+const upiUri = buildUpiPaymentUri(
+  { invoiceNumber: 'INV/26-27/001', grandTotal: 2100, paidAmount: 500, status: 'Partially Paid' },
+  { name: 'Smart Retail Store', upiId: 'smartretail@okicici' }
+);
+assert.ok(upiUri.startsWith('upi://pay?'));
+assert.ok(upiUri.includes('pa=smartretail%40okicici'));
+assert.ok(upiUri.includes('am=1600.00'));
+assert.ok(upiUri.includes('cu=INR'));
+const qrUrl = await QRCode.toDataURL(upiUri, { width: 180, margin: 1 });
+assert.ok(qrUrl.startsWith('data:image/png;base64,'));
+assert.equal(buildUpiPaymentUri({ invoiceNumber: 'INV/1', grandTotal: 100 }, { upiId: '' }), '');
+console.log('✓ Test 7 Passed: UPI Payment URI & QR Code PNG generation');
+
 console.log('\nALL B2B INVOICE TESTS PASSED!');

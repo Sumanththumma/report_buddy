@@ -37,7 +37,7 @@ const MainContent = () => {
       case 'ai_scan':
         return <AIScanTab onOpenSettings={() => setIsSettingsOpen(true)} />;
       case 'b2b_invoices':
-        return <B2BInvoicesTab />;
+        return <B2BInvoicesTab onOpenSettings={() => setIsSettingsOpen(true)} />;
       case 'monthly_analytics':
         return <MonthlyAnalyticsTab />;
       case 'products':

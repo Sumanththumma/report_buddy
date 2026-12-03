@@ -342,58 +342,88 @@ export const SettingsModal = ({ isOpen, onClose }) => {
         {/* B2B Invoice Bank & Payment Details */}
         <div className="bg-neutral-50 dark:bg-zinc-850/60 rounded-2xl p-3.5 border border-neutral-200/80 dark:border-zinc-800 space-y-2.5 text-xs">
           <span className="block text-[10px] font-display font-bold text-neutral-500 dark:text-zinc-400 uppercase tracking-wider">
-            B2B Invoice Bank &amp; Terms
+            B2B Invoice Bank, UPI QR &amp; Terms
           </span>
 
           <div className="grid grid-cols-2 gap-2">
-            <input
-              type="text"
-              value={profileForm.bankName || ''}
-              onChange={(e) => setProfileForm({ ...profileForm, bankName: e.target.value })}
-              placeholder="Bank Name"
-              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
-            />
-            <input
-              type="text"
-              value={profileForm.bankBranch || ''}
-              onChange={(e) => setProfileForm({ ...profileForm, bankBranch: e.target.value })}
-              placeholder="Branch"
-              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
-            />
+            <div>
+              <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+                Bank Name
+              </label>
+              <input
+                type="text"
+                value={profileForm.bankName || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, bankName: e.target.value })}
+                placeholder="e.g. HDFC Bank"
+                className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+                Branch Name
+              </label>
+              <input
+                type="text"
+                value={profileForm.bankBranch || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, bankBranch: e.target.value })}
+                placeholder="e.g. MG Road Branch"
+                className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+                Account Number
+              </label>
+              <input
+                type="text"
+                value={profileForm.bankAccountNo || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, bankAccountNo: e.target.value })}
+                placeholder="Account Number"
+                className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono text-neutral-900 dark:text-zinc-100 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+                IFSC Code
+              </label>
+              <input
+                type="text"
+                value={profileForm.bankIfsc || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, bankIfsc: e.target.value.toUpperCase() })}
+                placeholder="e.g. HDFC0001234"
+                className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono uppercase text-neutral-900 dark:text-zinc-100 outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+              UPI ID (auto-generates Scan &amp; Pay QR on invoices)
+            </label>
             <input
               type="text"
-              value={profileForm.bankAccountNo || ''}
-              onChange={(e) => setProfileForm({ ...profileForm, bankAccountNo: e.target.value })}
-              placeholder="Account Number"
-              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono text-neutral-900 dark:text-zinc-100 outline-none"
-            />
-            <input
-              type="text"
-              value={profileForm.bankIfsc || ''}
-              onChange={(e) => setProfileForm({ ...profileForm, bankIfsc: e.target.value.toUpperCase() })}
-              placeholder="IFSC Code"
-              className="bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono uppercase text-neutral-900 dark:text-zinc-100 outline-none"
+              value={profileForm.upiId || ''}
+              onChange={(e) => setProfileForm({ ...profileForm, upiId: e.target.value })}
+              placeholder="e.g. shopname@okicici"
+              className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono text-neutral-900 dark:text-zinc-100 outline-none"
             />
           </div>
 
-          <input
-            type="text"
-            value={profileForm.upiId || ''}
-            onChange={(e) => setProfileForm({ ...profileForm, upiId: e.target.value })}
-            placeholder="Merchant UPI ID (e.g. shop@okicici)"
-            className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 font-mono text-neutral-900 dark:text-zinc-100 outline-none"
-          />
-
-          <textarea
-            rows={2}
-            value={profileForm.invoiceTerms || ''}
-            onChange={(e) => setProfileForm({ ...profileForm, invoiceTerms: e.target.value })}
-            placeholder="Default B2B invoice terms & conditions..."
-            className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
-          />
+          <div>
+            <label className="block text-[10px] font-semibold text-neutral-500 dark:text-zinc-400 mb-1">
+              Default Invoice Terms &amp; Conditions
+            </label>
+            <textarea
+              rows={2}
+              value={profileForm.invoiceTerms || ''}
+              onChange={(e) => setProfileForm({ ...profileForm, invoiceTerms: e.target.value })}
+              placeholder="Default B2B invoice terms & conditions..."
+              className="w-full bg-white dark:bg-zinc-800 border border-neutral-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-neutral-900 dark:text-zinc-100 outline-none"
+            />
+          </div>
         </div>
 
         {/* Database Persistence & Portable Backups */}

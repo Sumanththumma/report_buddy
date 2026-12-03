@@ -1,20 +1,50 @@
-import React from 'react';
-import { X, Download, Printer, Share2, CheckCircle2, Ban } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import QRCode from 'qrcode';
+import { X, Download, Printer, Share2, CheckCircle2, Ban, QrCode, Landmark } from 'lucide-react';
 import {
   numberToIndianWords,
   getStateFromGstinOrCode,
-  generateInvoiceWhatsAppText
+  generateInvoiceWhatsAppText,
+  buildUpiPaymentUri
 } from '../utils/b2bInvoiceUtils';
 import { downloadInvoicePdf } from '../utils/invoicePdf';
 import { ModalPortal } from './ModalPortal';
 
 export const B2BInvoicePrintPreview = ({ invoice, shopProfile = {}, onClose }) => {
+  const [qrDataUrl, setQrDataUrl] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const upiUri = invoice ? buildUpiPaymentUri(invoice, shopProfile) : '';
+    if (!upiUri) {
+      setQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(upiUri, { width: 240, margin: 1 })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [invoice, shopProfile.upiId, shopProfile.name]);
+
   if (!invoice) return null;
 
   const currency = shopProfile.currency || '₹';
   const isInter = invoice.supplyType === 'INTER';
   const sellerState = getStateFromGstinOrCode(shopProfile.gstin, '');
   const balanceDue = Math.max(0, (invoice.grandTotal || 0) - (invoice.paidAmount || 0));
+  const hasBankDetails = Boolean(
+    shopProfile.bankName ||
+    shopProfile.bankAccountNo ||
+    shopProfile.bankIfsc ||
+    shopProfile.bankBranch ||
+    shopProfile.upiId
+  );
 
   const handlePrint = () => {
     document.body.classList.add('printing-b2b-invoice');
@@ -281,33 +311,60 @@ export const B2BInvoicePrintPreview = ({ invoice, shopProfile = {}, onClose }) =
               </p>
             </div>
 
-            {(shopProfile.bankName || shopProfile.bankAccountNo || shopProfile.upiId) && (
-              <div className="border border-neutral-200 rounded-xl p-3 space-y-0.5 text-[11px]">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 block mb-1">
-                  Bank & UPI Payment Details
-                </span>
-                {shopProfile.bankName && (
-                  <p>
-                    <span className="text-neutral-500">Bank:</span>{' '}
-                    <span className="font-semibold text-neutral-900">
-                      {shopProfile.bankName}{shopProfile.bankBranch ? ` (${shopProfile.bankBranch})` : ''}
+            {hasBankDetails && (
+              <div className="border border-neutral-200 rounded-xl p-3 bg-neutral-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[11px]">
+                <div className="space-y-1 flex-1 min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 flex items-center gap-1 mb-1">
+                    <Landmark className="w-3 h-3" /> Bank &amp; UPI Payment Details
+                  </span>
+                  {shopProfile.bankName && (
+                    <p>
+                      <span className="text-neutral-500">Bank Name:</span>{' '}
+                      <span className="font-semibold text-neutral-900">{shopProfile.bankName}</span>
+                    </p>
+                  )}
+                  {shopProfile.bankBranch && (
+                    <p>
+                      <span className="text-neutral-500">Branch:</span>{' '}
+                      <span className="font-semibold text-neutral-900">{shopProfile.bankBranch}</span>
+                    </p>
+                  )}
+                  {shopProfile.bankAccountNo && (
+                    <p className="font-mono">
+                      <span className="text-neutral-500 font-sans">A/C No:</span>{' '}
+                      <span className="font-bold text-neutral-900">{shopProfile.bankAccountNo}</span>
+                    </p>
+                  )}
+                  {shopProfile.bankIfsc && (
+                    <p className="font-mono">
+                      <span className="text-neutral-500 font-sans">IFSC Code:</span>{' '}
+                      <span className="font-bold text-neutral-900">{shopProfile.bankIfsc}</span>
+                    </p>
+                  )}
+                  {shopProfile.upiId && (
+                    <p className="font-mono">
+                      <span className="text-neutral-500 font-sans">UPI ID:</span>{' '}
+                      <span className="font-bold text-neutral-900">{shopProfile.upiId}</span>
+                    </p>
+                  )}
+                </div>
+
+                {qrDataUrl && (
+                  <div className="shrink-0 flex flex-col items-center bg-white border border-neutral-200 rounded-xl p-2 text-center">
+                    <img
+                      src={qrDataUrl}
+                      alt={`UPI QR Code for ${shopProfile.upiId}`}
+                      className="w-24 h-24 object-contain"
+                    />
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-700 mt-1 flex items-center gap-1">
+                      <QrCode className="w-2.5 h-2.5" /> Scan &amp; Pay UPI
                     </span>
-                  </p>
-                )}
-                {shopProfile.bankAccountNo && (
-                  <p className="font-mono">
-                    <span className="text-neutral-500 font-sans">A/C No:</span>{' '}
-                    <span className="font-semibold text-neutral-900">{shopProfile.bankAccountNo}</span>
-                    {shopProfile.bankIfsc && (
-                      <> • <span className="text-neutral-500 font-sans">IFSC:</span> <span className="font-semibold">{shopProfile.bankIfsc}</span></>
+                    {balanceDue > 0 && invoice.status !== 'Paid' && invoice.status !== 'Cancelled' && (
+                      <span className="text-[9px] font-mono font-semibold text-neutral-600">
+                        {currency}{balanceDue.toFixed(2)}
+                      </span>
                     )}
-                  </p>
-                )}
-                {shopProfile.upiId && (
-                  <p className="font-mono">
-                    <span className="text-neutral-500 font-sans">UPI ID:</span>{' '}
-                    <span className="font-semibold text-neutral-900">{shopProfile.upiId}</span>
-                  </p>
+                  </div>
                 )}
               </div>
             )}
